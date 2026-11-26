@@ -1,0 +1,32 @@
+# Despliegue en Render con un clic (Blueprint).
+# Render pedirá durante el despliegue los valores marcados con "sync: false".
+services:
+  - type: web
+    name: dross-soap-notes
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: STT_PROVIDER
+        value: deepgram
+      - key: LLM_PROVIDER
+        value: gemini
+      # Contraseña para entrar a la app (mínimo 8 caracteres). La eliges tú.
+      - key: APP_PASSWORD
+        sync: false
+      # Clave de Deepgram (console.deepgram.com → API Keys)
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      # Clave de Gemini (aistudio.google.com → Get API key)
+      - key: LLM_API_KEY
+        sync: false
+      # Token para Google Sheets; se genera solo. Cópialo al Apps Script si usas Sheets.
+      - key: SHEETS_TOKEN
+        generateValue: true

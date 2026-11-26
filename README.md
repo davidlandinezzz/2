@@ -4,6 +4,22 @@ Documentación clínica odontológica **por voz** en español latinoamericano. G
 
 PWA instalable en **iPhone** (Safari → *Añadir a pantalla de inicio*) y **Windows** (Edge/Chrome → *Instalar aplicación*).
 
+## Publicar la app en 3 pasos (sin programar)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/davidlandinezzz/2/tree/claude/dross-soap-notes-app-2v5t9j)
+
+1. **Consigue dos claves** (cuentas gratuitas):
+   - Deepgram → [console.deepgram.com](https://console.deepgram.com) → *API Keys* → *Create a New API Key*.
+   - Gemini → [aistudio.google.com](https://aistudio.google.com) → *Get API key* → *Create API key*.
+2. **Pulsa el botón "Deploy to Render"** (crea la cuenta de Render con tu GitHub si no la tienes). Render mostrará tres campos: escribe tu contraseña para la app en `APP_PASSWORD` (mínimo 8 caracteres) y pega las claves en `DEEPGRAM_API_KEY` y `LLM_API_KEY`. Pulsa **Deploy Blueprint**.
+3. **Abre la dirección** `https://dross-soap-notes….onrender.com` que aparece en el panel de Render cuando el estado sea *Live*. En el iPhone: ábrela en Safari → Compartir → *Añadir a pantalla de inicio*. En Windows: Edge → ⋯ → Aplicaciones → *Instalar este sitio como aplicación*.
+
+Si el botón no abre el formulario, en Render elige **New → Blueprint**, selecciona el repositorio `davidlandinezzz/2` y la rama `claude/dross-soap-notes-app-2v5t9j`; el resto es igual.
+
+El plan gratuito de Render se apaga tras 15 minutos sin uso y tarda cerca de un minuto en despertar. Úsalo para pruebas con datos ficticios; para pacientes reales cambia a un plan de pago y revisa la sección [Privacidad y cumplimiento](#privacidad-consentimiento-y-cumplimiento-normativo).
+
+---
+
 > **Importante:** la nota y los códigos CDT son borradores generados con IA. El odontólogo debe revisarlos, corregirlos y firmarlos. Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar.
 
 ---
