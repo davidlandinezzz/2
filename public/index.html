@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="es-419">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DR.OSS SOAP notes</title>
+  <meta name="description" content="Documentación clínica odontológica por voz: notas SOAP y plan de tratamiento CDT.">
+  <meta name="theme-color" content="#07070b">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="DR.OSS">
+  <meta name="application-name" content="DR.OSS SOAP notes">
+  <meta name="msapplication-TileColor" content="#07070b">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/icons/icon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+
+  <header class="appbar">
+    <div class="brand">
+      <img src="/icons/icon.svg" alt="" width="36" height="36" class="brand-mark">
+      <div class="brand-text">
+        <span class="brand-name">DR.OSS</span>
+        <span class="brand-sub">SOAP notes</span>
+      </div>
+    </div>
+    <div class="appbar-actions">
+      <span id="netStatus" class="chip" data-tone="ok" role="status">En línea</span>
+      <button id="newNoteBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Nueva nota">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="hide-narrow">Nueva nota</span>
+      </button>
+      <button id="menuBtn" class="icon-btn" type="button" aria-label="Menú y ajustes" aria-haspopup="dialog">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Secciones">
+    <button class="tab" role="tab" id="tab-capture" aria-controls="view-capture" aria-selected="true" data-view="capture" type="button">Captura</button>
+    <button class="tab" role="tab" id="tab-note" aria-controls="view-note" aria-selected="false" data-view="note" tabindex="-1" type="button">Nota SOAP <span id="warnBadge" class="badge" hidden></span></button>
+    <button class="tab" role="tab" id="tab-plan" aria-controls="view-plan" aria-selected="false" data-view="plan" tabindex="-1" type="button">Plan CDT <span id="planBadge" class="badge badge-soft" hidden></span></button>
+    <button class="tab" role="tab" id="tab-history" aria-controls="view-history" aria-selected="false" data-view="history" tabindex="-1" type="button">Historial</button>
+  </nav>
+
+  <div id="storageBanner" class="banner banner-warn" role="status" hidden>
+    El almacenamiento local no está disponible (¿modo privado?). Las notas guardadas se perderán al cerrar la app: expórtalas o envíalas a Google Sheets.
+  </div>
+
+  <main id="main" tabindex="-1">
+    <!-- ───────────── CAPTURA ───────────── -->
+    <section id="view-capture" class="view" role="tabpanel" aria-labelledby="tab-capture">
+      <div class="capture-grid">
+        <div class="col">
+          <article class="card glow-magenta hero" aria-labelledby="heroTitle">
+            <header class="card-head">
+              <h2 id="heroTitle" class="card-label">Grabación en vivo</h2>
+              <span id="recStatus" class="chip" data-tone="idle">Lista</span>
+            </header>
+            <div class="hero-metric">
+              <div id="timerDots" class="dots dots-xl"></div>
+              <p class="metric-unit">min · seg</p>
+              <p id="timerText" class="sr-only">Duración 00:00</p>
+            </div>
+            <div id="levelMeter" class="level" aria-hidden="true"></div>
+            <div class="hero-controls">
+              <button id="recBtn" class="rec-btn" type="button" aria-describedby="recHint">
+                <span class="rec-icon" aria-hidden="true"></span>
+                <span id="recLabel" class="rec-label">Grabar</span>
+              </button>
+            </div>
+            <p id="recHint" class="hint hint-center">Confirma el consentimiento informado para habilitar la grabación.</p>
+            <p id="recMessage" class="inline-msg" role="alert" hidden></p>
+          </article>
+
+          <label class="consent" for="consent">
+            <input type="checkbox" id="consent">
+            <span class="consent-box" aria-hidden="true"></span>
+            <span class="consent-text">
+              <strong>Consentimiento informado del paciente</strong>
+              El paciente autorizó grabar esta consulta y que el audio y el texto se envíen cifrados (HTTPS/TLS) a proveedores externos de transcripción e IA para generar la nota.
+            </span>
+          </label>
+
+          <div class="tiles">
+            <article class="tile tile-dark">
+              <h3 class="tile-label">Procedimientos CDT</h3>
+              <div id="countDots" class="dots dots-md"></div>
+              <p id="countText" class="sr-only">0 procedimientos</p>
+              <div class="tile-dots" aria-hidden="true"></div>
+            </article>
+            <article class="tile tile-coral">
+              <h3 class="tile-label">Total estimado</h3>
+              <div id="totalDots" class="dots dots-md"></div>
+              <p class="tile-sub"><span id="totalCurrency">USD</span></p>
+              <p id="totalText" class="sr-only">Total 0</p>
+            </article>
+            <label class="tile tile-blue tile-toggle" for="prefAutoSynth">
+              <span class="tile-label">Síntesis automática</span>
+              <span class="tile-desc">Genera la nota al detener o subir audio</span>
+              <input type="checkbox" id="prefAutoSynth" class="switch" role="switch">
+            </label>
+            <label class="tile tile-sage tile-toggle" for="prefDiarize">
+              <span class="tile-label">Separar hablantes</span>
+              <span class="tile-desc">Etiqueta “Hablante 1, 2…”</span>
+              <input type="checkbox" id="prefDiarize" class="switch" role="switch">
+            </label>
+          </div>
+        </div>
+
+        <div class="col">
+          <article class="card glow-blue upload" aria-labelledby="uploadTitle">
+            <header class="card-head">
+              <h2 id="uploadTitle" class="card-label">Subir audio</h2>
+              <span class="chip chip-subtle">m4a · mp3 · wav · ogg · aac · webm · máx. 200 MB</span>
+            </header>
+            <div class="upload-row">
+              <label class="btn btn-light file-btn" id="fileLabel">
+                <input type="file" id="fileInput" class="file-input" accept=".m4a,.mp3,.wav,.ogg,.aac,.webm,audio/*">
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>
+                <span>Elegir archivo</span>
+              </label>
+              <button id="uploadCancel" class="btn btn-ghost" type="button" hidden>Cancelar</button>
+              <button id="uploadRetry" class="btn btn-ghost" type="button" hidden>Reintentar</button>
+            </div>
+            <div id="uploadProgress" class="progress" hidden>
+              <progress id="uploadBar" max="100" aria-labelledby="uploadText"></progress>
+              <p id="uploadText" class="progress-text" role="status" aria-live="polite"></p>
+            </div>
+            <p id="uploadMsg" class="inline-msg" role="alert" hidden></p>
+          </article>
+
+          <article class="card transcript-card" aria-labelledby="transcriptTitle">
+            <header class="card-head">
+              <h2 id="transcriptTitle" class="card-label"><label for="transcript">Transcripción</label></h2>
+              <span class="hint">Editable · puedes pegar texto</span>
+            </header>
+            <textarea id="transcript" rows="11" spellcheck="true" autocapitalize="sentences"
+              placeholder="La transcripción aparece aquí en tiempo real. También puedes escribir o pegar texto."></textarea>
+            <p id="interim" class="interim" aria-hidden="true"></p>
+            <div id="audioWrap" class="audio-wrap" hidden>
+              <audio id="audioPlayer" controls preload="metadata"></audio>
+              <div class="row-actions">
+                <a id="audioDownload" class="btn btn-ghost btn-sm" download>Descargar audio</a>
+                <button id="retranscribeBtn" class="btn btn-ghost btn-sm" type="button">Re-transcribir grabación</button>
+              </div>
+            </div>
+            <div class="row-actions">
+              <button id="synthBtn" class="btn btn-primary" type="button">
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 3l1.8 4.9L19 9.7l-5.2 1.8L12 16.4l-1.8-4.9L5 9.7l5.2-1.8z"/></svg>
+                <span>Generar nota SOAP</span>
+              </button>
+              <button id="clearTranscript" class="btn btn-ghost" type="button">Limpiar</button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── NOTA SOAP ───────────── -->
+    <section id="view-note" class="view" role="tabpanel" aria-labelledby="tab-note" hidden>
+      <article class="card patient-card" aria-labelledby="patientTitle">
+        <header class="card-head">
+          <h2 id="patientTitle" class="card-label">Paciente</h2>
+          <span id="noteStatus" class="chip" data-tone="idle">Sin guardar</span>
+        </header>
+        <div class="form-grid form-grid-4">
+          <div class="field field-wide">
+            <label for="f-paciente">Nombre del paciente</label>
+            <input id="f-paciente" data-field="paciente" type="text" autocomplete="off" autocapitalize="words">
+          </div>
+          <div class="field">
+            <label for="f-fecha">Fecha</label>
+            <input id="f-fecha" data-field="fecha" type="date">
+          </div>
+          <div class="field">
+            <label for="f-edad">Edad</label>
+            <input id="f-edad" data-field="edad" type="text" autocomplete="off" placeholder="ej. 34 años">
+          </div>
+          <div class="field field-wide">
+            <label for="f-proxima">Próxima cita</label>
+            <input id="f-proxima" data-field="proxima_cita" type="text" autocomplete="off" placeholder="AAAA-MM-DD o texto">
+          </div>
+        </div>
+      </article>
+
+      <article id="warnCard" class="card warn-card" aria-labelledby="warnTitle">
+        <header class="card-head">
+          <h2 id="warnTitle" class="card-label">
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 3l10 18H2zM12 10v5M12 18v.01"/></svg>
+            Advertencias para revisión
+          </h2>
+          <button id="addWarn" class="btn btn-ghost btn-sm" type="button">Agregar</button>
+        </header>
+        <ul id="warnList" class="warn-list"></ul>
+        <p id="warnEmpty" class="hint">Sin advertencias. Revisa igualmente la nota antes de guardarla.</p>
+      </article>
+
+      <div class="soap-grid">
+        <article class="card soap-card" data-soap="S">
+          <label for="f-S" class="soap-label"><span class="soap-letter">S</span><span>Subjetivo <em>lo que refiere el paciente</em></span></label>
+          <textarea id="f-S" data-field="S" rows="6"></textarea>
+        </article>
+        <article class="card soap-card" data-soap="O">
+          <label for="f-O" class="soap-label"><span class="soap-letter">O</span><span>Objetivo <em>lo que observa el clínico</em></span></label>
+          <textarea id="f-O" data-field="O" rows="6"></textarea>
+        </article>
+        <article class="card soap-card" data-soap="A">
+          <label for="f-A" class="soap-label"><span class="soap-letter">A</span><span>Análisis <em>diagnóstico</em></span></label>
+          <textarea id="f-A" data-field="A" rows="5"></textarea>
+        </article>
+        <article class="card soap-card" data-soap="P">
+          <label for="f-P" class="soap-label"><span class="soap-letter">P</span><span>Plan <em>procedimientos e indicaciones</em></span></label>
+          <textarea id="f-P" data-field="P" rows="5"></textarea>
+        </article>
+      </div>
+    </section>
+
+    <!-- ───────────── PLAN CDT ───────────── -->
+    <section id="view-plan" class="view" role="tabpanel" aria-labelledby="tab-plan" hidden>
+      <p class="banner banner-info" role="note">
+        Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar.
+      </p>
+      <article class="card plan-card" aria-labelledby="planTitle">
+        <header class="card-head">
+          <h2 id="planTitle" class="card-label">Plan de tratamiento</h2>
+          <button id="addRow" class="btn btn-light btn-sm" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Agregar procedimiento</span>
+          </button>
+        </header>
+        <div id="planRows" class="plan-rows"></div>
+        <p id="planEmpty" class="hint">Sin procedimientos. Genera la nota desde la transcripción o agrega filas manualmente.</p>
+        <datalist id="cdtList"></datalist>
+      </article>
+      <div class="plan-summary">
+        <div id="phaseSummary" class="phase-summary"></div>
+        <div class="tile tile-coral plan-total">
+          <span class="tile-label">Total estimado</span>
+          <strong id="planTotal" class="plan-total-value">$0.00</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── HISTORIAL ───────────── -->
+    <section id="view-history" class="view" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="history-toolbar">
+        <div class="field field-search">
+          <label for="historySearch">Buscar en el historial</label>
+          <input id="historySearch" type="search" placeholder="Paciente, fecha o código CDT">
+        </div>
+        <button id="exportCsv" class="btn btn-light" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
+          <span>Exportar CSV</span>
+        </button>
+      </div>
+      <p class="hint">Las notas se guardan solo en este dispositivo. El audio no se guarda en el historial.</p>
+      <ul id="historyList" class="history-list"></ul>
+      <p id="historyEmpty" class="hint empty-state">Aún no hay notas guardadas.</p>
+    </section>
+  </main>
+
+  <div id="actionBar" class="actionbar" hidden>
+    <button id="previewBtn" class="btn btn-ghost" type="button">Vista previa</button>
+    <button id="saveBtn" class="btn btn-primary" type="button">Guardar</button>
+    <button id="sheetsBtn" class="btn btn-light" type="button" aria-label="Enviar a Google Sheets"><span class="lbl-long" aria-hidden="true">Enviar a Google Sheets</span><span class="lbl-short" aria-hidden="true">A Sheets</span></button>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Vista previa -->
+  <dialog id="dlgPreview" class="dialog dialog-wide" aria-labelledby="previewTitle">
+    <div class="dialog-head">
+      <h2 id="previewTitle">Vista previa de la nota</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar vista previa">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div id="previewBody" class="dialog-body preview"></div>
+    <div class="dialog-foot">
+      <button id="printBtn" class="btn btn-ghost" type="button">Imprimir / PDF</button>
+      <button id="previewSave" class="btn btn-primary" type="button">Guardar</button>
+    </div>
+  </dialog>
+
+  <!-- Confirmación genérica -->
+  <dialog id="dlgConfirm" class="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <div class="dialog-head"><h2 id="confirmTitle">Confirmar</h2></div>
+    <div class="dialog-body"><p id="confirmText"></p></div>
+    <div id="confirmActions" class="dialog-foot"></div>
+  </dialog>
+
+  <!-- Aviso de privacidad -->
+  <dialog id="dlgPrivacy" class="dialog" aria-labelledby="privacyTitle">
+    <div class="dialog-head"><h2 id="privacyTitle">Privacidad y consentimiento</h2></div>
+    <div class="dialog-body prose">
+      <p>DR.OSS SOAP notes procesa información de salud. Antes de grabar o subir audio:</p>
+      <ul>
+        <li><strong>Obtén el consentimiento informado del paciente</strong> para grabar la consulta y procesarla con servicios externos. Márcalo en cada nota.</li>
+        <li>El audio y la transcripción se envían <strong>cifrados (HTTPS/TLS)</strong> desde este servidor a proveedores de transcripción e IA configurados por tu clínica. El servidor no guarda audio en disco ni registra datos clínicos.</li>
+        <li>El historial se guarda <strong>solo en este dispositivo</strong>. Protégelo con código o contraseña y no lo uses en equipos compartidos.</li>
+        <li>La nota y el plan CDT son <strong>borradores generados por IA</strong>: el odontólogo debe revisarlos, corregirlos y firmarlos.</li>
+        <li>Tu clínica es responsable de contar con acuerdos de tratamiento de datos (p. ej. BAA bajo HIPAA) y de cumplir la normativa local de protección de datos.</li>
+      </ul>
+      <label class="check-row" for="privacyAck">
+        <input type="checkbox" id="privacyAck">
+        <span>Entiendo y acepto estas condiciones de uso.</span>
+      </label>
+    </div>
+    <div class="dialog-foot">
+      <button id="privacyOk" class="btn btn-primary" type="button" disabled>Continuar</button>
+    </div>
+  </dialog>
+
+  <!-- Menú / ajustes -->
+  <dialog id="dlgMenu" class="dialog" aria-labelledby="menuTitle">
+    <div class="dialog-head">
+      <h2 id="menuTitle">Ajustes</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar ajustes">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <h3 class="section-title">Servicios del servidor</h3>
+      <ul id="serviceList" class="service-list"></ul>
+
+      <h3 class="section-title">Preferencias de este dispositivo</h3>
+      <div class="form-grid form-grid-2">
+        <div class="field">
+          <label for="prefCurrency">Moneda de los costos</label>
+          <select id="prefCurrency">
+            <option value="USD">USD · Dólar estadounidense</option>
+            <option value="MXN">MXN · Peso mexicano</option>
+            <option value="COP">COP · Peso colombiano</option>
+            <option value="ARS">ARS · Peso argentino</option>
+            <option value="CLP">CLP · Peso chileno</option>
+            <option value="PEN">PEN · Sol peruano</option>
+            <option value="GTQ">GTQ · Quetzal</option>
+            <option value="CRC">CRC · Colón costarricense</option>
+            <option value="DOP">DOP · Peso dominicano</option>
+            <option value="EUR">EUR · Euro</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="prefCsvSep">Separador CSV (Excel)</label>
+          <select id="prefCsvSep">
+            <option value=",">Coma ( , )</option>
+            <option value=";">Punto y coma ( ; ) · Excel en español</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="installBox" class="install-box" hidden>
+        <h3 class="section-title">Instalar la aplicación</h3>
+        <p id="installText" class="hint"></p>
+        <button id="installBtn" class="btn btn-light" type="button" hidden>Instalar aplicación</button>
+      </div>
+
+      <h3 class="section-title">Sesión y datos</h3>
+      <div class="row-actions">
+        <button id="privacyBtn" class="btn btn-ghost" type="button">Aviso de privacidad</button>
+        <button id="wipeBtn" class="btn btn-danger" type="button">Borrar datos locales</button>
+        <button id="logoutBtn" class="btn btn-light" type="button">Cerrar sesión</button>
+      </div>
+      <p id="versionText" class="hint"></p>
+    </div>
+  </dialog>
+</body>
+</html>

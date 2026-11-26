@@ -1,0 +1,25 @@
+{
+  "paciente": "María Fernanda Rojas",
+  "fecha": "2026-11-26",
+  "edad": "34 años",
+  "S": "Dolor en molar inferior derecho al frío, de dos semanas de evolución; cede rápidamente. Niega dolor espontáneo y nocturno. Niega alergias medicamentosas.",
+  "O": "Pieza 46: caries profunda OM. Prueba de frío positiva, cede en menos de 5 s. Percusión negativa, sin movilidad. Encía sin inflamación. Rx periapical 46: radiolucidez próxima a la cámara pulpar sin exposición evidente; sin lesión periapical.",
+  "A": "Pulpitis reversible en 46 secundaria a caries profunda.",
+  "P": "Realizado hoy en 46: anestesia infiltrativa con lidocaína 2 % con epinefrina (1 cartucho), aislamiento absoluto, remoción de caries, protección pulpar indirecta con ionómero de vidrio y restauración con resina compuesta MO. Indicaciones: evitar alimentos muy fríos por 48 h; ibuprofeno 400 mg cada 8 h si hay dolor, máximo 3 días. Control en 6 semanas con prueba de vitalidad del 46; si persiste el dolor o aparece dolor espontáneo, valorar endodoncia. Pendiente: resina oclusal en 47, radiografías de aleta de mordida (4) y profilaxis.",
+  "proxima_cita": "2027-01-08",
+  "plan": [
+    { "cdt": "", "descripcion": "Consulta / evaluación oral (tipo no especificado)", "pieza": "", "superficie": "", "fase": "Realizado hoy", "costo": 45 },
+    { "cdt": "D0220", "descripcion": "Radiografía periapical, primera imagen", "pieza": "46", "superficie": "", "fase": "Realizado hoy", "costo": 25 },
+    { "cdt": "", "descripcion": "Protección pulpar indirecta con ionómero de vidrio", "pieza": "46", "superficie": "", "fase": "Realizado hoy", "costo": "" },
+    { "cdt": "D2392", "descripcion": "Resina compuesta posterior, 2 superficies", "pieza": "46", "superficie": "MO", "fase": "Realizado hoy", "costo": 120 },
+    { "cdt": "D0274", "descripcion": "Radiografías de aleta de mordida, 4 imágenes", "pieza": "", "superficie": "", "fase": "Fase 1 · Control", "costo": "" },
+    { "cdt": "D2391", "descripcion": "Resina compuesta posterior, 1 superficie", "pieza": "47", "superficie": "O", "fase": "Fase 2 · Restaurador", "costo": 85 },
+    { "cdt": "D1110", "descripcion": "Profilaxis (limpieza) en adulto", "pieza": "", "superficie": "", "fase": "Fase 3 · Mantenimiento", "costo": "" }
+  ],
+  "advertencias": [
+    "Tipo de evaluación de la consulta no especificado (D0140 limitada vs. D0150 integral); se dejó sin código.",
+    "Protección pulpar indirecta realizada en 46 sin código en el catálogo base; asignar código si corresponde.",
+    "Endodoncia del 46 condicionada a la evolución; no se incluyó en el plan.",
+    "Costo de la profilaxis no confirmado (se mencionaron 60 u 80); se dejó en blanco."
+  ]
+}

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DR.OSS">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="52%" r="62%">
+      <stop offset="0" stop-color="#3a0d35"/>
+      <stop offset="0.45" stop-color="#1c0a26"/>
+      <stop offset="0.8" stop-color="#0b0a16"/>
+      <stop offset="1" stop-color="#07070b"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#f08ad9" stop-opacity="0.95"/>
+      <stop offset="0.35" stop-color="#d24fb5" stop-opacity="0.55"/>
+      <stop offset="0.7" stop-color="#7d5cff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#3e4cf0" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="field" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.6" fill="#ffffff" fill-opacity="0.16"/>
+    </pattern>
+    <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse" x="3" y="3">
+      <circle cx="7.5" cy="7.5" r="4.1" fill="#ffffff"/>
+    </pattern>
+    <clipPath id="tooth">
+      <path d="M168 154c0-34 31-50 59-44 15 3 21 11 29 11s14-8 29-11c28-6 59 10 59 44 0 41-13 66-21 96-9 34-11 86-23 128-7 23-27 25-33 2-8-31-7-77-11-77s-3 46-11 77c-6 23-26 21-33-2-12-42-14-94-23-128-8-30-21-55-21-96z"/>
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" fill="url(#glow)"/>
+  <rect width="512" height="512" fill="url(#field)"/>
+  <circle cx="256" cy="250" r="200" fill="url(#halo)"/>
+  <g clip-path="url(#tooth)">
+    <rect x="150" y="96" width="212" height="310" fill="url(#dots)"/>
+  </g>
+  <circle cx="346" cy="388" r="11" fill="#d9f25a"/>
+</svg>

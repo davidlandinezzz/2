@@ -1,0 +1,132 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+process.env.APP_PASSWORD = process.env.APP_PASSWORD || 'test-password-123';
+
+const { extractJson, normalizeNote, planTotal, parseCost, _test } = require('../lib/normalize');
+const { buildRow, planToString, HEADERS } = require('../lib/sheets');
+const { _test: dg } = require('../lib/stt/deepgram');
+const { SYSTEM_PROMPT } = require('../lib/llm/prompt');
+
+const expected = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'caso-46.expected.json'), 'utf8'));
+
+test('extractJson: JSON limpio, con bloque markdown y con texto extra', () => {
+  assert.equal(extractJson('{"a":1}').value.a, 1);
+  assert.equal(extractJson('```json\n{"a":2}\n```').value.a, 2);
+  assert.equal(extractJson('Aquí está la nota:\n{"a":3}\nSaludos').value.a, 3);
+  assert.equal(extractJson('{"a":[1,2,],}').value.a.length, 2);
+  assert.equal(extractJson('no es json').ok, false);
+  assert.equal(extractJson('[1,2]').ok, false);
+});
+
+test('el prompt del sistema contiene literalmente las 7 reglas', () => {
+  const reglas = [
+    '1) No inventar datos, hallazgos, dosis, piezas ni diagnósticos; lo no mencionado queda como "".',
+    '2) Separar lo que refiere el paciente (S) de lo que observa el clínico (O), atribuyendo a cada hablante si hay varios.',
+    '3) Respetar negaciones sin convertirlas en afirmaciones.',
+    '4) Redactar en español clínico conciso, frases cortas, sin muletillas ni repeticiones, corrigiendo errores evidentes de dictado sin alterar el sentido.',
+    '5) Notación dental FDI (11–48 permanentes, 51–85 temporales; convertir numeración Universal/ADA a FDI si se dicta en otro sistema) y superficies con letras M, D, O, V (o B), L (o P), I.',
+    '6) Si hay ambigüedad o contradicción, no resolverla y añadirla a advertencias para revisión del odontólogo.',
+    '7) Devolver SOLO el objeto JSON válido, sin texto extra ni bloques markdown.',
+  ];
+  for (const r of reglas) assert.ok(SYSTEM_PROMPT.includes(r), `Falta la regla: ${r.slice(0, 40)}…`);
+  for (const f of ['Realizado hoy', 'Urgente', 'Fase 1 · Control', 'Fase 2 · Restaurador', 'Fase 3 · Mantenimiento']) {
+    assert.ok(SYSTEM_PROMPT.includes(`"${f}"`));
+  }
+});
+
+test('normalizeNote: el JSON esperado del caso 46 se conserva intacto', () => {
+  const out = normalizeNote(expected, { fechaConsulta: '2026-11-26' });
+  assert.deepEqual(out, expected);
+  assert.equal(planTotal(out.plan), 275);
+});
+
+test('normalizeNote: corrige tipos, fases y superficies; advierte lo dudoso', () => {
+  const raw = {
+    paciente: 'Ana',
+    fecha: '26/11/2026',
+    edad: 7,
+    S: ['Dolor', 'al masticar'],
+    plan: [
+      { cdt: 'd2393', pieza: 36, superficie: 'mesio-ocluso-distal', fase: 'fase 2 - restaurador', costo: '$1.200,50' },
+      { cdt: 'X123', descripcion: 'Algo raro', fase: 'hoy' },
+      { cdt: 'D3120', descripcion: 'Protección pulpar', pieza: '19', fase: 'otra cosa' },
+      { cdt: '', descripcion: '' },
+      'basura',
+    ],
+    advertencias: 'Una sola advertencia',
+  };
+  const out = normalizeNote(raw, { fechaConsulta: '2026-11-26' });
+  assert.equal(out.fecha, '2026-11-26');
+  assert.equal(out.edad, '7');
+  assert.equal(out.S, 'Dolor\nal masticar');
+  assert.equal(out.plan.length, 3);
+  assert.deepEqual(out.plan[0], {
+    cdt: 'D2393',
+    descripcion: 'Resina compuesta posterior, 3 superficies',
+    pieza: '36',
+    superficie: 'MOD',
+    fase: 'Fase 2 · Restaurador',
+    costo: 1200.5,
+  });
+  assert.equal(out.plan[1].cdt, '');
+  assert.equal(out.plan[1].fase, 'Realizado hoy');
+  assert.equal(out.plan[2].fase, '');
+  const adv = out.advertencias.join('\n');
+  assert.match(adv, /Una sola advertencia/);
+  assert.match(adv, /X123/);
+  assert.match(adv, /D3120 fuera del catálogo/);
+  assert.match(adv, /Pieza "19"/);
+  assert.match(adv, /Fase "otra cosa"/);
+});
+
+test('normalizeNote sin advertencias (envío a Sheets) no agrega textos nuevos', () => {
+  const out = normalizeNote({ plan: [{ cdt: 'D9999', pieza: '99' }], advertencias: [] }, { warn: false });
+  assert.deepEqual(out.advertencias, []);
+});
+
+test('parseCost y validaciones FDI', () => {
+  assert.equal(parseCost('120'), 120);
+  assert.equal(parseCost('1,250.00'), 1250);
+  assert.equal(parseCost('1.250,75'), 1250.75);
+  assert.equal(parseCost('12,5'), 12.5);
+  assert.equal(parseCost('1.200'), 1200);
+  assert.equal(parseCost('sin costo'), '');
+  assert.equal(parseCost(-5), '');
+  assert.equal(_test.normPieza('46').invalid, false);
+  assert.equal(_test.normPieza('85').invalid, false);
+  assert.equal(_test.normPieza('30').invalid, true);
+  assert.equal(_test.normSurface('V L').value, 'VL');
+  assert.equal(_test.toIsoDate('8 de enero de 2027'), '2027-01-08');
+});
+
+test('fila de Google Sheets: 11 columnas y formato del plan', () => {
+  const row = buildRow(expected);
+  assert.equal(row.length, HEADERS.length);
+  assert.equal(row[0], '2026-11-26');
+  assert.equal(row[8], 275);
+  const plan = planToString(expected.plan);
+  assert.ok(plan.includes('D2392 #46 MO Realizado hoy 120.00'));
+  assert.ok(plan.includes('D1110 Fase 3 · Mantenimiento'));
+  assert.ok(plan.startsWith('[sin código: Consulta / evaluación oral (tipo no especificado)] Realizado hoy 45.00'));
+});
+
+test('Deepgram: transcripción con hablantes y hablante dominante', () => {
+  const json = {
+    results: {
+      channels: [{ alternatives: [{ transcript: 'hola doctora me duele' }] }],
+      utterances: [
+        { speaker: 0, transcript: 'Buenos días.' },
+        { speaker: 0, transcript: '¿Qué le trae?' },
+        { speaker: 1, transcript: 'Me duele una muela.' },
+      ],
+    },
+  };
+  assert.equal(dg.buildFileTranscript(json, true), 'Hablante 1: Buenos días. ¿Qué le trae?\n\nHablante 2: Me duele una muela.');
+  assert.equal(dg.buildFileTranscript(json, false), 'hola doctora me duele');
+  assert.equal(dg.dominantSpeaker([{ speaker: 1 }, { speaker: 0 }, { speaker: 1 }]), 1);
+});

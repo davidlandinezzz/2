@@ -1,0 +1,1748 @@
+import {
+  $, $$, h, storage, sessionFlag, todayISO, uid, parseCost, validPieza, validSurface, formatNumber, formatMoney,
+  formatBytes, formatDuration, debounce, api, ApiError, copyText, toast, openDialog, closeDialog, isIOS, isStandalone,
+} from './util.js';
+import { renderDots } from './dotmatrix.js';
+import { CaptureSession, MicError, extForMime } from './capture.js';
+
+/* ════════════════════════ Constantes y estado ════════════════════════ */
+
+const FASES = ['Realizado hoy', 'Urgente', 'Fase 1 · Control', 'Fase 2 · Restaurador', 'Fase 3 · Mantenimiento'];
+const SHEET_HEADERS = ['Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias'];
+const KEYS = { draft: 'dross.draft.v1', history: 'dross.history.v1', prefs: 'dross.prefs.v1', catalog: 'dross.catalog.v1' };
+const MAX_UPLOAD = 200 * 1024 * 1024;
+const AUDIO_EXT = ['m4a', 'mp3', 'wav', 'ogg', 'aac', 'webm'];
+const SHEETS_RETRY_DELAYS = [15000, 60000, 180000, 600000];
+const SHEETS_MAX_ATTEMPTS = 6;
+const LEVEL_DOTS = 28;
+
+const state = {
+  note: null,
+  savedSnapshot: '',
+  config: null,
+  catalog: [],
+  catalogMap: new Map(),
+  catalogDescs: new Set(),
+  prefs: { autoSynth: true, diarize: true, currency: 'USD', csvSep: ',' },
+  capture: null,
+  recording: false,
+  busyRec: false,
+  audio: null, // { url, blob, name }
+  upload: null, // { xhr, file, name }
+  lastUpload: null,
+  synthBusy: false,
+  live: null,
+  wakeLock: null,
+  installPrompt: null,
+  sheetsTimer: null,
+  view: 'capture',
+};
+
+/* ════════════════════════ Utilidades de nota ════════════════════════ */
+
+function emptyNote() {
+  return {
+    id: uid(),
+    paciente: '',
+    fecha: todayISO(),
+    edad: '',
+    S: '',
+    O: '',
+    A: '',
+    P: '',
+    proxima_cita: '',
+    plan: [],
+    advertencias: [],
+    transcripcion: '',
+    consentimiento: { otorgado: false, fecha: '' },
+    sheets: { estado: 'no_enviado', fecha: '', error: '', intentos: 0 },
+    creado: new Date().toISOString(),
+    actualizado: '',
+  };
+}
+
+function normalizeLoaded(n) {
+  const base = emptyNote();
+  const note = { ...base, ...(n && typeof n === 'object' ? n : {}) };
+  note.plan = Array.isArray(note.plan) ? note.plan.map(planItem) : [];
+  note.advertencias = Array.isArray(note.advertencias) ? note.advertencias.map(String) : [];
+  note.consentimiento = { ...base.consentimiento, ...(note.consentimiento || {}) };
+  note.sheets = { ...base.sheets, ...(note.sheets || {}) };
+  if (note.sheets.estado === 'enviando') note.sheets.estado = 'pendiente';
+  return note;
+}
+
+function planItem(it = {}) {
+  return {
+    cdt: String(it.cdt || '').toUpperCase(),
+    descripcion: String(it.descripcion || ''),
+    pieza: String(it.pieza || ''),
+    superficie: String(it.superficie || '').toUpperCase(),
+    fase: FASES.includes(it.fase) ? it.fase : '',
+    costo: typeof it.costo === 'number' ? it.costo : parseCost(it.costo),
+  };
+}
+
+/** Contenido clínico (lo que se guarda y se compara para detectar cambios). */
+function coreOf(note) {
+  return {
+    paciente: note.paciente,
+    fecha: note.fecha,
+    edad: note.edad,
+    S: note.S,
+    O: note.O,
+    A: note.A,
+    P: note.P,
+    proxima_cita: note.proxima_cita,
+    plan: note.plan.map(planItem),
+    advertencias: note.advertencias.filter((a) => a.trim()),
+  };
+}
+
+const snapshot = (note) => JSON.stringify({ ...coreOf(note), t: note.transcripcion });
+const isDirty = () => snapshot(state.note) !== state.savedSnapshot;
+
+function hasClinicalContent(note) {
+  return Boolean(note.paciente || note.edad || note.S || note.O || note.A || note.P || note.proxima_cita || note.plan.length || note.advertencias.length);
+}
+
+function planTotal(plan) {
+  let t = 0;
+  for (const it of plan) if (typeof it.costo === 'number') t += it.costo;
+  return Math.round(t * 100) / 100;
+}
+
+function planCount(plan) {
+  return plan.filter((it) => it.cdt || it.descripcion).length;
+}
+
+/* ════════════════════════ Persistencia local ════════════════════════ */
+
+const saveDraft = debounce(() => {
+  const r = storage.set(KEYS.draft, state.note);
+  if (!r.ok && r.quota) warnQuota();
+}, 500);
+
+let quotaWarned = false;
+function warnQuota() {
+  if (quotaWarned) return;
+  quotaWarned = true;
+  toast('El almacenamiento del dispositivo está lleno. Exporta el historial a CSV y elimina notas antiguas.', { type: 'error', timeout: 10000 });
+  setTimeout(() => {
+    quotaWarned = false;
+  }, 60000);
+}
+
+function getHistory() {
+  const list = storage.get(KEYS.history, []);
+  return Array.isArray(list) ? list.map(normalizeLoaded) : [];
+}
+
+function setHistory(list) {
+  const r = storage.set(KEYS.history, list);
+  if (!r.ok) {
+    if (r.quota) warnQuota();
+    else toast('No se pudo guardar en el almacenamiento local.', { type: 'error' });
+  }
+  return r;
+}
+
+function upsertHistory(note) {
+  const list = getHistory();
+  const copy = JSON.parse(JSON.stringify(note));
+  const idx = list.findIndex((n) => n.id === note.id);
+  if (idx >= 0) list[idx] = copy;
+  else list.unshift(copy);
+  return setHistory(list);
+}
+
+function loadPrefs() {
+  const p = storage.get(KEYS.prefs, {});
+  if (p && typeof p === 'object') Object.assign(state.prefs, p);
+}
+
+function savePrefs() {
+  storage.set(KEYS.prefs, state.prefs);
+}
+
+/* ════════════════════════ Vistas / pestañas ════════════════════════ */
+
+function switchView(view, { focus = false } = {}) {
+  state.view = view;
+  for (const tab of $$('.tab')) {
+    const on = tab.dataset.view === view;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    if (on && focus) tab.focus();
+  }
+  for (const v of $$('.view')) v.hidden = v.id !== `view-${view}`;
+  $('#actionBar').hidden = !(view === 'note' || view === 'plan');
+  document.body.classList.toggle('has-actionbar', view === 'note' || view === 'plan');
+  if (view === 'history') renderHistory();
+  try {
+    window.sessionStorage.setItem('dross.view', view);
+  } catch {
+    /* ignore */
+  }
+}
+
+function bindTabs() {
+  const tabs = $$('.tab');
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => switchView(tab.dataset.view));
+    tab.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(tab);
+      let next = null;
+      if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
+      else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
+      else if (e.key === 'Home') next = tabs[0];
+      else if (e.key === 'End') next = tabs[tabs.length - 1];
+      if (next) {
+        e.preventDefault();
+        switchView(next.dataset.view, { focus: true });
+      }
+    });
+  }
+}
+
+/* ════════════════════════ Métricas (matriz de puntos) ════════════════════════ */
+
+function renderTimer(ms) {
+  const t = formatDuration(ms);
+  renderDots($('#timerDots'), t);
+  $('#timerText').textContent = `Duración ${t}`;
+}
+
+function buildLevelMeter() {
+  const meter = $('#levelMeter');
+  meter.replaceChildren(...Array.from({ length: LEVEL_DOTS }, () => h('span', { class: 'lv' })));
+}
+
+function renderLevel(level) {
+  const dots = $('#levelMeter').children;
+  const lit = Math.round(level * LEVEL_DOTS);
+  for (let i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i < lit);
+}
+
+function updateMetrics() {
+  const plan = state.note.plan;
+  const count = planCount(plan);
+  const total = planTotal(plan);
+  renderDots($('#countDots'), String(count));
+  $('#countText').textContent = `${count} procedimiento${count === 1 ? '' : 's'} CDT`;
+  renderDots($('#totalDots'), formatNumber(total).replace(/\s/g, ' '));
+  $('#totalText').textContent = `Total estimado ${formatMoney(total, state.prefs.currency)}`;
+  $('#totalCurrency').textContent = state.prefs.currency;
+  $('#planTotal').textContent = formatMoney(total, state.prefs.currency);
+  const pb = $('#planBadge');
+  pb.hidden = count === 0;
+  pb.textContent = String(count);
+  const n = state.note.advertencias.filter((a) => a.trim()).length;
+  const wb = $('#warnBadge');
+  wb.hidden = n === 0;
+  wb.textContent = String(n);
+  wb.setAttribute('aria-label', `${n} advertencias`);
+  renderPhaseSummary();
+  updateNoteStatus();
+}
+
+function updateNoteStatus() {
+  const chip = $('#noteStatus');
+  const s = state.note.sheets.estado;
+  let text = 'Sin guardar';
+  let tone = 'idle';
+  if (state.savedSnapshot && !isDirty()) {
+    text = 'Guardada';
+    tone = 'ok';
+  } else if (state.savedSnapshot) {
+    text = 'Cambios sin guardar';
+    tone = 'warn';
+  }
+  if (s === 'enviado' && !isDirty()) text += ' · en Sheets';
+  else if (s === 'pendiente') {
+    text += ' · Sheets pendiente';
+    tone = 'warn';
+  }
+  chip.textContent = text;
+  chip.dataset.tone = tone;
+}
+
+/* ════════════════════════ Formulario de la nota ════════════════════════ */
+
+function touch() {
+  state.note.actualizado = new Date().toISOString();
+  saveDraft();
+  updateMetrics();
+}
+
+function renderNoteFields() {
+  for (const el of $$('[data-field]')) el.value = state.note[el.dataset.field] || '';
+  $('#transcript').value = state.note.transcripcion || '';
+  $('#consent').checked = Boolean(state.note.consentimiento.otorgado);
+  renderWarnings();
+  updateConsentUI();
+}
+
+function bindNote() {
+  for (const el of $$('[data-field]')) {
+    el.addEventListener('input', () => {
+      state.note[el.dataset.field] = el.value;
+      touch();
+    });
+  }
+  $('#addWarn').addEventListener('click', () => {
+    state.note.advertencias.push('');
+    renderWarnings();
+    const inputs = $$('#warnList textarea');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+    touch();
+  });
+}
+
+function renderWarnings() {
+  const list = $('#warnList');
+  const items = state.note.advertencias;
+  list.replaceChildren(
+    ...items.map((text, i) => {
+      const input = h('textarea', { rows: '2', 'aria-label': `Advertencia ${i + 1}`, class: 'warn-input' });
+      input.value = text;
+      input.addEventListener('input', () => {
+        state.note.advertencias[i] = input.value;
+        touch();
+      });
+      return h(
+        'li',
+        { class: 'warn-item' },
+        h('span', { class: 'warn-dot', 'aria-hidden': 'true' }),
+        input,
+        h('button', {
+          type: 'button',
+          class: 'icon-btn icon-btn-sm',
+          'aria-label': `Quitar advertencia ${i + 1}`,
+          text: '×',
+          onclick: () => {
+            state.note.advertencias.splice(i, 1);
+            renderWarnings();
+            touch();
+          },
+        })
+      );
+    })
+  );
+  $('#warnEmpty').hidden = items.length > 0;
+  $('#warnCard').classList.toggle('has-warnings', items.some((a) => a.trim()));
+}
+
+/* ════════════════════════ Plan CDT ════════════════════════ */
+
+function bindPlan() {
+  $('#addRow').addEventListener('click', () => {
+    state.note.plan.push(planItem({ fase: '' }));
+    renderPlan();
+    touch();
+    const rows = $$('.plan-row');
+    if (rows.length) $('input', rows[rows.length - 1]).focus();
+  });
+}
+
+function renderPlan() {
+  const container = $('#planRows');
+  container.replaceChildren(...state.note.plan.map((it, i) => planRow(it, i)));
+  $('#planEmpty').hidden = state.note.plan.length > 0;
+}
+
+function planRow(item, i) {
+  const n = i + 1;
+  const id = (k) => `p${i}-${k}`;
+  const field = (k, label, input, cls) =>
+    h('div', { class: `pf pf-${cls || k}` }, h('label', { for: id(k), text: label }), input);
+
+  const cdt = h('input', {
+    id: id('cdt'), type: 'text', list: 'cdtList', value: item.cdt, maxlength: '5', autocomplete: 'off',
+    autocapitalize: 'characters', spellcheck: 'false'
+  });
+  const cdtHint = h('span', { class: 'pf-hint', id: id('cdt-hint') });
+  cdt.setAttribute('aria-describedby', id('cdt-hint'));
+  const desc = h('input', { id: id('desc'), type: 'text', value: item.descripcion, autocomplete: 'off' });
+  const pieza = h('input', { id: id('pieza'), type: 'text', value: item.pieza, inputmode: 'numeric', autocomplete: 'off' });
+  const sup = h('input', { id: id('sup'), type: 'text', value: item.superficie, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
+  const fase = h(
+    'select',
+    { id: id('fase') },
+    h('option', { value: '', text: '— Sin asignar —' }),
+    FASES.map((f) => h('option', { value: f, text: f }))
+  );
+  fase.value = item.fase;
+  const costo = h('input', {
+    id: id('costo'), type: 'text', inputmode: 'decimal', autocomplete: 'off',
+    value: item.costo === '' ? '' : String(item.costo),
+  });
+
+  const validateCdt = () => {
+    const v = item.cdt;
+    let msg = '';
+    let invalid = false;
+    if (v && !/^D\d{4}$/.test(v)) {
+      invalid = v.length >= 5;
+      msg = invalid ? 'Formato: D + 4 dígitos' : '';
+    } else if (v && !state.catalogMap.has(v)) {
+      msg = 'Fuera del catálogo base';
+    }
+    cdtHint.textContent = msg;
+    cdt.setAttribute('aria-invalid', String(invalid));
+  };
+
+  cdt.addEventListener('input', () => {
+    const v = cdt.value.toUpperCase().replace(/\s+/g, '');
+    if (cdt.value !== v) cdt.value = v;
+    const prev = item.cdt;
+    item.cdt = v;
+    const known = state.catalogMap.get(v);
+    const prevDesc = state.catalogMap.get(prev);
+    if (known && (!item.descripcion.trim() || item.descripcion === prevDesc || state.catalogDescs.has(item.descripcion))) {
+      item.descripcion = known;
+      desc.value = known;
+    }
+    validateCdt();
+    touch();
+  });
+  desc.addEventListener('input', () => {
+    item.descripcion = desc.value;
+    touch();
+  });
+  pieza.addEventListener('input', () => {
+    item.pieza = pieza.value.trim();
+    pieza.setAttribute('aria-invalid', String(!validPieza(item.pieza)));
+    touch();
+  });
+  sup.addEventListener('input', () => {
+    const v = sup.value.toUpperCase();
+    if (sup.value !== v) sup.value = v;
+    item.superficie = v.replace(/\s+/g, '');
+    sup.setAttribute('aria-invalid', String(!validSurface(item.superficie)));
+    touch();
+  });
+  fase.addEventListener('change', () => {
+    item.fase = fase.value;
+    touch();
+  });
+  costo.addEventListener('input', () => {
+    const raw = costo.value.trim();
+    const parsed = parseCost(raw);
+    item.costo = parsed;
+    costo.setAttribute('aria-invalid', String(raw !== '' && parsed === ''));
+    touch();
+  });
+  costo.addEventListener('blur', () => {
+    if (typeof item.costo === 'number') costo.value = item.costo.toFixed(2);
+  });
+
+  validateCdt();
+  pieza.setAttribute('aria-invalid', String(!validPieza(item.pieza)));
+  sup.setAttribute('aria-invalid', String(!validSurface(item.superficie)));
+
+  const remove = h(
+    'button',
+    {
+      type: 'button',
+      class: 'icon-btn icon-btn-sm plan-remove',
+      'aria-label': `Quitar procedimiento ${n}`,
+      onclick: async () => {
+        const label = item.cdt || item.descripcion || `fila ${n}`;
+        if ((item.cdt || item.descripcion) && !(await confirmDialog('Quitar procedimiento', `¿Quitar "${label}" del plan?`, 'Quitar'))) return;
+        state.note.plan.splice(i, 1);
+        renderPlan();
+        touch();
+      },
+    },
+    svgIcon('M6 6l12 12M18 6L6 18')
+  );
+
+  return h(
+    'div',
+    { class: 'plan-row', role: 'group', 'aria-label': `Procedimiento ${n}` },
+    h('span', { class: 'plan-index', 'aria-hidden': 'true', text: String(n).padStart(2, '0') }),
+    h('div', { class: `pf pf-cdt` }, h('label', { for: id('cdt'), text: 'CDT' }), cdt, cdtHint),
+    field('pieza', 'Pieza FDI', pieza),
+    field('sup', 'Superficie', sup),
+    field('desc', 'Descripción', desc),
+    field('fase', 'Fase', fase),
+    field('costo', `Costo (${state.prefs.currency})`, costo),
+    remove
+  );
+}
+
+function svgIcon(d) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ico');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', d);
+  svg.append(p);
+  return svg;
+}
+
+function groupByPhase(plan) {
+  const groups = [...FASES, ''].map((f) => ({ fase: f, items: plan.filter((it) => (it.cdt || it.descripcion) && it.fase === f) }));
+  return groups.filter((g) => g.items.length);
+}
+
+function renderPhaseSummary() {
+  const box = $('#phaseSummary');
+  const groups = groupByPhase(state.note.plan);
+  box.replaceChildren(
+    ...groups.map((g) =>
+      h(
+        'div',
+        { class: 'phase-chip', dataset: { phase: phaseKey(g.fase) } },
+        h('span', { class: 'phase-name', text: g.fase || 'Sin fase' }),
+        h('span', { class: 'phase-val', text: `${g.items.length} · ${formatMoney(planTotal(g.items), state.prefs.currency)}` })
+      )
+    )
+  );
+}
+
+function phaseKey(f) {
+  return ['hoy', 'urgente', 'f1', 'f2', 'f3'][FASES.indexOf(f)] || 'none';
+}
+
+function loadCatalogIntoUI(catalog) {
+  state.catalog = catalog;
+  state.catalogMap = new Map(catalog.map((c) => [c.code, c.desc]));
+  state.catalogDescs = new Set(catalog.map((c) => c.desc));
+  $('#cdtList').replaceChildren(...catalog.map((c) => h('option', { value: c.code, label: `${c.code} · ${c.desc}` })));
+}
+
+async function loadCatalog() {
+  const cached = storage.get(KEYS.catalog, null);
+  if (Array.isArray(cached) && cached.length) loadCatalogIntoUI(cached);
+  try {
+    const { catalog } = await api('/api/catalog', { retries: 2 });
+    if (Array.isArray(catalog)) {
+      loadCatalogIntoUI(catalog);
+      storage.set(KEYS.catalog, catalog);
+      renderPlan();
+    }
+  } catch {
+    /* se usa la copia en caché */
+  }
+}
+
+/* ════════════════════════ Vista previa ════════════════════════ */
+
+function buildPreview(note) {
+  const cur = state.prefs.currency;
+  const row = (label, value) => h('div', { class: 'pv-meta-item' }, h('span', { class: 'pv-k', text: label }), h('span', { class: 'pv-v', text: value || '—' }));
+  const section = (letter, title, text) =>
+    h('section', { class: 'pv-soap' }, h('h3', {}, h('span', { class: 'soap-letter', text: letter }), title), h('p', { class: 'pv-text', text: text || '—' }));
+
+  const groups = groupByPhase(note.plan);
+  const tables = groups.map((g) =>
+    h(
+      'section',
+      { class: 'pv-phase', dataset: { phase: phaseKey(g.fase) } },
+      h('h4', { text: g.fase || 'Sin fase asignada' }),
+      h(
+        'div',
+        { class: 'table-wrap' },
+        h(
+          'table',
+          { class: 'pv-table' },
+          h('caption', { class: 'sr-only', text: `Procedimientos: ${g.fase || 'sin fase'}` }),
+          h('thead', {}, h('tr', {}, ['CDT', 'Descripción', 'Pieza', 'Sup.', 'Costo'].map((t) => h('th', { scope: 'col', text: t })))),
+          h(
+            'tbody',
+            {},
+            g.items.map((it) =>
+              h(
+                'tr',
+                {},
+                h('td', { class: 'mono', text: it.cdt || '—' }),
+                h('td', { text: it.descripcion || '—' }),
+                h('td', { class: 'mono', text: it.pieza || '—' }),
+                h('td', { class: 'mono', text: it.superficie || '—' }),
+                h('td', { class: 'num', text: typeof it.costo === 'number' ? formatMoney(it.costo, cur) : '—' })
+              )
+            )
+          ),
+          h('tfoot', {}, h('tr', {}, h('th', { scope: 'row', colspan: '4', text: 'Subtotal' }), h('td', { class: 'num', text: formatMoney(planTotal(g.items), cur) })))
+        )
+      )
+    )
+  );
+
+  const warnings = note.advertencias.filter((a) => a.trim());
+  return [
+    h('div', { class: 'pv-meta' }, row('Paciente', note.paciente), row('Fecha', note.fecha), row('Edad', note.edad), row('Próxima cita', note.proxima_cita)),
+    warnings.length ? h('section', { class: 'pv-warn' }, h('h3', { text: 'Advertencias para revisión' }), h('ul', {}, warnings.map((w) => h('li', { text: w })))) : null,
+    section('S', 'Subjetivo', note.S),
+    section('O', 'Objetivo', note.O),
+    section('A', 'Análisis', note.A),
+    section('P', 'Plan', note.P),
+    h('section', { class: 'pv-plan' }, h('h3', { text: 'Plan de tratamiento por fase' }), tables.length ? tables : h('p', { class: 'hint', text: 'Sin procedimientos.' })),
+    h('div', { class: 'pv-total' }, h('span', { text: 'Total general estimado' }), h('strong', { text: formatMoney(planTotal(note.plan), cur) })),
+    h('p', { class: 'pv-disclaimer', text: 'Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar. Nota generada con asistencia de IA: requiere revisión y firma del odontólogo.' }),
+  ];
+}
+
+function showPreview(note = state.note) {
+  $('#previewBody').replaceChildren(...buildPreview(note).filter(Boolean));
+  $('#previewSave').hidden = note !== state.note;
+  openDialog($('#dlgPreview'));
+}
+
+/* ════════════════════════ Guardar / Google Sheets ════════════════════════ */
+
+function noteForServer(note) {
+  return coreOf(note);
+}
+
+async function saveNote() {
+  const note = state.note;
+  if (!hasClinicalContent(note)) {
+    toast('La nota está vacía. Genera o escribe la nota antes de guardar.', { type: 'warn' });
+    return;
+  }
+  const wasSent = note.sheets.estado === 'enviado';
+  const changed = isDirty();
+  note.actualizado = new Date().toISOString();
+  const r = upsertHistory(note);
+  state.savedSnapshot = snapshot(note);
+  saveDraft.flush();
+  if (r.ok) toast(r.persisted === false ? 'Nota guardada (solo en memoria en este modo).' : 'Nota guardada en el historial local.', { type: 'ok' });
+  updateNoteStatus();
+
+  if (wasSent && !changed) return;
+  if (wasSent && changed) {
+    const ok = await confirmDialog(
+      'Nota ya enviada a Google Sheets',
+      'Esta nota ya se envió antes. ¿Agregar una nueva fila con la versión actualizada?',
+      'Enviar versión actualizada',
+      'Solo guardar'
+    );
+    if (!ok) return;
+  }
+  await sendToSheets(note.id, { confirmResend: false });
+}
+
+function findNote(id) {
+  if (state.note && state.note.id === id) return state.note;
+  return getHistory().find((n) => n.id === id) || null;
+}
+
+function setSheetsState(id, patch) {
+  if (state.note && state.note.id === id) {
+    Object.assign(state.note.sheets, patch);
+    saveDraft();
+    updateNoteStatus();
+  }
+  const list = getHistory();
+  const item = list.find((n) => n.id === id);
+  if (item) {
+    Object.assign(item.sheets, patch);
+    setHistory(list);
+  }
+  if (state.view === 'history') renderHistory();
+}
+
+async function sendToSheets(id, { confirmResend = true, silent = false } = {}) {
+  let note = findNote(id);
+  if (!note) return;
+  if (!hasClinicalContent(note)) {
+    toast('La nota está vacía.', { type: 'warn' });
+    return;
+  }
+  if (state.config && state.config.sheets && !state.config.sheets.configured) {
+    if (!silent) toast('Google Sheets no está configurado en el servidor (GOOGLE_SCRIPT_URL y SHEETS_TOKEN). La nota queda guardada en este dispositivo.', { type: 'warn', timeout: 9000 });
+    setSheetsState(id, { estado: 'no_configurado' });
+    return;
+  }
+  if (confirmResend && note.sheets.estado === 'enviado') {
+    const ok = await confirmDialog('Enviar de nuevo', `Esta nota ya se envió el ${fmtDateTime(note.sheets.fecha)}. ¿Agregar otra fila en Google Sheets?`, 'Enviar de nuevo');
+    if (!ok) return;
+  }
+  // Asegura que la nota exista en el historial para poder reintentar.
+  if (note === state.note && !getHistory().some((n) => n.id === id)) {
+    upsertHistory(note);
+    state.savedSnapshot = snapshot(note);
+  }
+  note = findNote(id);
+  setSheetsState(id, { estado: 'enviando' });
+  try {
+    await api('/api/sheets', { method: 'POST', body: { nota: noteForServer(note) } });
+    setSheetsState(id, { estado: 'enviado', fecha: new Date().toISOString(), error: '', intentos: 0 });
+    if (!silent) toast('Enviado a Google Sheets.', { type: 'ok' });
+  } catch (err) {
+    const permanent = ['sheets_not_configured', 'sheets_unauthorized', 'sheets_script_config', 'sheets_bad_request', 'sheets_bad_response', 'no_note'];
+    if (err.status === 401) {
+      setSheetsState(id, { estado: 'pendiente', error: err.message });
+      return;
+    }
+    if (permanent.includes(err.code)) {
+      setSheetsState(id, { estado: err.code === 'sheets_not_configured' ? 'no_configurado' : 'error', error: err.message });
+      if (!silent) toast(err.message, { type: 'error', timeout: 9000 });
+      return;
+    }
+    const intentos = (note.sheets.intentos || 0) + 1;
+    const giveUp = intentos >= SHEETS_MAX_ATTEMPTS;
+    setSheetsState(id, { estado: giveUp ? 'error' : 'pendiente', error: err.message, intentos });
+    if (!silent) {
+      toast(giveUp ? `No se pudo enviar a Google Sheets: ${err.message}` : 'No se pudo enviar a Google Sheets. Se reintentará automáticamente.', { type: giveUp ? 'error' : 'warn' });
+    }
+    if (!giveUp) scheduleSheetsRetry(intentos);
+  }
+}
+
+function scheduleSheetsRetry(attempt = 1) {
+  clearTimeout(state.sheetsTimer);
+  const delay = SHEETS_RETRY_DELAYS[Math.min(attempt - 1, SHEETS_RETRY_DELAYS.length - 1)];
+  state.sheetsTimer = setTimeout(retryPendingSheets, delay);
+}
+
+async function retryPendingSheets() {
+  if (navigator.onLine === false) return;
+  const pending = getHistory().filter((n) => n.sheets.estado === 'pendiente');
+  for (const n of pending) await sendToSheets(n.id, { confirmResend: false, silent: true });
+  const stillPending = getHistory().filter((n) => n.sheets.estado === 'pendiente');
+  if (stillPending.length) scheduleSheetsRetry(Math.max(...stillPending.map((n) => n.sheets.intentos || 1)));
+  else if (pending.length) toast('Notas pendientes enviadas a Google Sheets.', { type: 'ok' });
+}
+
+/* ════════════════════════ Filas TSV / CSV ════════════════════════ */
+
+function planToString(plan) {
+  return plan
+    .filter((it) => it.cdt || it.descripcion)
+    .map((it) =>
+      [
+        it.cdt || `[sin código: ${it.descripcion}]`,
+        it.pieza ? `#${it.pieza}` : '',
+        it.superficie,
+        it.fase,
+        typeof it.costo === 'number' ? it.costo.toFixed(2) : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    )
+    .join('; ');
+}
+
+function sheetRow(note) {
+  return [
+    note.fecha, note.paciente, note.edad, note.S, note.O, note.A, note.P, planToString(note.plan),
+    planTotal(note.plan).toFixed(2), note.proxima_cita, note.advertencias.filter((a) => a.trim()).join(' | '),
+  ];
+}
+
+/** Evita que hojas de cálculo interpreten el texto como fórmula. */
+function neutralize(v) {
+  const s = String(v ?? '');
+  return /^[=+\-@\t\r]/.test(s) && !/^-?\d+([.,]\d+)?$/.test(s) ? `'${s}` : s;
+}
+
+function toTsv(note) {
+  return sheetRow(note).map((c) => neutralize(String(c).replace(/\t/g, ' ').replace(/\r?\n+/g, ' / '))).join('\t');
+}
+
+function csvCell(v, sep) {
+  const s = neutralize(v);
+  return /["\r\n]/.test(s) || s.includes(sep) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function exportCsv() {
+  const list = getHistory();
+  if (!list.length) {
+    toast('No hay notas para exportar.', { type: 'warn' });
+    return;
+  }
+  const sep = state.prefs.csvSep === ';' ? ';' : ',';
+  const lines = [SHEET_HEADERS, ...list.map(sheetRow)].map((r) => r.map((c) => csvCell(c, sep)).join(sep));
+  const blob = new Blob(['﻿' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: `dross-notas-${todayISO()}.csv` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  toast(`CSV exportado (${list.length} nota${list.length === 1 ? '' : 's'}).`, { type: 'ok' });
+}
+
+/* ════════════════════════ Historial ════════════════════════ */
+
+function fmtDateTime(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('es-419', { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return iso;
+  }
+}
+
+const SHEETS_LABEL = {
+  no_enviado: ['No enviada a Sheets', 'idle'],
+  enviando: ['Enviando…', 'info'],
+  enviado: ['En Google Sheets', 'ok'],
+  pendiente: ['Sheets: reintento pendiente', 'warn'],
+  error: ['Sheets: error', 'error'],
+  no_configurado: ['Sheets no configurado', 'idle'],
+};
+
+function renderHistory() {
+  const q = $('#historySearch').value.trim().toLowerCase();
+  const list = getHistory().filter((n) => {
+    if (!q) return true;
+    return [n.paciente, n.fecha, n.A, ...n.plan.map((p) => p.cdt)].join(' ').toLowerCase().includes(q);
+  });
+  const ul = $('#historyList');
+  ul.replaceChildren(
+    ...list.map((n) => {
+      const [label, tone] = SHEETS_LABEL[n.sheets.estado] || SHEETS_LABEL.no_enviado;
+      const count = planCount(n.plan);
+      const warn = n.advertencias.filter((a) => a.trim()).length;
+      return h(
+        'li',
+        { class: 'history-item card' },
+        h(
+          'div',
+          { class: 'hi-main' },
+          h('h3', { class: 'hi-name', text: n.paciente || 'Paciente sin nombre' }),
+          h(
+            'p',
+            { class: 'hi-meta' },
+            h('span', { text: n.fecha || '—' }),
+            h('span', { text: `${count} proc.` }),
+            h('span', { text: formatMoney(planTotal(n.plan), state.prefs.currency) }),
+            warn ? h('span', { class: 'hi-warn', text: `${warn} advert.` }) : null
+          ),
+          h('span', { class: 'chip', dataset: { tone }, text: label, title: n.sheets.error || '' })
+        ),
+        h(
+          'div',
+          { class: 'hi-actions' },
+          h('button', { type: 'button', class: 'btn btn-light btn-sm', text: 'Abrir / editar', onclick: () => openFromHistory(n.id) }),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Vista previa', onclick: () => showPreview(n) }),
+          h('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm',
+            text: 'Copiar fila (TSV)',
+            onclick: async () => toast((await copyText(toTsv(n))) ? 'Fila copiada. Pégala en Google Sheets.' : 'No se pudo copiar al portapapeles.', { type: 'info' }),
+          }),
+          n.sheets.estado !== 'enviado'
+            ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Enviar a Sheets', onclick: () => sendToSheets(n.id) })
+            : null,
+          h('button', { type: 'button', class: 'btn btn-danger btn-sm', text: 'Eliminar', onclick: () => deleteFromHistory(n.id) })
+        )
+      );
+    })
+  );
+  $('#historyEmpty').hidden = list.length > 0;
+  $('#historyEmpty').textContent = q ? 'Sin resultados para esta búsqueda.' : 'Aún no hay notas guardadas.';
+}
+
+async function openFromHistory(id) {
+  const n = getHistory().find((x) => x.id === id);
+  if (!n) return;
+  if (state.note.id !== id && isDirty() && hasClinicalContent(state.note)) {
+    const ok = await confirmDialog('Cambios sin guardar', 'La nota actual tiene cambios sin guardar. ¿Abrir otra nota y descartarlos?', 'Abrir y descartar');
+    if (!ok) return;
+  }
+  loadNote(n, { saved: true });
+  switchView('note');
+  toast(`Nota de ${n.paciente || 'paciente sin nombre'} abierta.`);
+}
+
+async function deleteFromHistory(id) {
+  const n = getHistory().find((x) => x.id === id);
+  if (!n) return;
+  const ok = await confirmDialog('Eliminar nota', `¿Eliminar definitivamente la nota de ${n.paciente || 'paciente sin nombre'} (${n.fecha})? Esta acción no se puede deshacer en este dispositivo.`, 'Eliminar', 'Cancelar', true);
+  if (!ok) return;
+  setHistory(getHistory().filter((x) => x.id !== id));
+  if (state.note.id === id) {
+    state.savedSnapshot = '';
+    updateNoteStatus();
+  }
+  renderHistory();
+  toast('Nota eliminada.');
+}
+
+/* ════════════════════════ Cargar / nueva nota ════════════════════════ */
+
+function loadNote(note, { saved = false } = {}) {
+  state.note = normalizeLoaded(note);
+  state.savedSnapshot = saved ? snapshot(state.note) : '';
+  renderNoteFields();
+  renderPlan();
+  updateMetrics();
+  saveDraft();
+}
+
+async function newNote() {
+  if (state.recording) {
+    toast('Detén la grabación antes de iniciar una nota nueva.', { type: 'warn' });
+    return;
+  }
+  if (isDirty() && (hasClinicalContent(state.note) || state.note.transcripcion.trim())) {
+    const ok = await confirmDialog('Nueva nota', 'Hay cambios sin guardar. ¿Descartarlos y empezar una nota nueva?', 'Descartar y crear');
+    if (!ok) return;
+  }
+  clearAudio();
+  loadNote(emptyNote());
+  setRecMessage('');
+  setUploadMsg('');
+  renderTimer(0);
+  switchView('capture');
+  $('#consent').focus();
+}
+
+/* ════════════════════════ Consentimiento ════════════════════════ */
+
+function updateConsentUI() {
+  const ok = Boolean(state.note.consentimiento.otorgado);
+  const busy = state.busyRec || Boolean(state.upload);
+  $('#recBtn').disabled = busy || (!ok && !state.recording);
+  $('#fileInput').disabled = !ok || Boolean(state.upload) || state.recording;
+  $('#fileLabel').classList.toggle('is-disabled', $('#fileInput').disabled);
+  $('#recHint').textContent = ok
+    ? state.recording
+      ? 'Pulsa para detener. La transcripción se completa al cerrar.'
+      : 'Pulsa para grabar la consulta.'
+    : 'Confirma el consentimiento informado para habilitar la grabación y la subida de audio.';
+  $('#retranscribeBtn').disabled = !ok || Boolean(state.upload) || state.recording;
+}
+
+function bindConsent() {
+  $('#consent').addEventListener('change', (e) => {
+    const on = e.target.checked;
+    state.note.consentimiento = { otorgado: on, fecha: on ? new Date().toISOString() : '' };
+    updateConsentUI();
+    saveDraft();
+  });
+}
+
+/* ════════════════════════ Grabación en vivo ════════════════════════ */
+
+const REC_STATES = {
+  idle: ['Lista', 'idle'],
+  starting: ['Iniciando…', 'info'],
+  connecting: ['Conectando…', 'info'],
+  live: ['En vivo', 'live'],
+  reconnecting: ['Reconectando…', 'warn'],
+  local: ['Grabando (sin vivo)', 'warn'],
+  stopping: ['Finalizando…', 'info'],
+};
+
+function setRecStatus(s, detail) {
+  const [text, tone] = REC_STATES[s] || REC_STATES.idle;
+  const chip = $('#recStatus');
+  chip.textContent = s === 'reconnecting' && detail && detail.attempt ? `${text} (${detail.attempt})` : text;
+  chip.dataset.tone = tone;
+}
+
+function setRecMessage(text, tone = 'error') {
+  const el = $('#recMessage');
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.dataset.tone = tone;
+}
+
+function updateRecordUI() {
+  const btn = $('#recBtn');
+  btn.classList.toggle('is-recording', state.recording);
+  btn.setAttribute('aria-pressed', String(state.recording));
+  $('#recLabel').textContent = state.recording ? 'Detener' : 'Grabar';
+  btn.setAttribute('aria-label', state.recording ? 'Detener grabación' : 'Grabar consulta');
+  document.body.classList.toggle('is-recording', state.recording);
+  updateConsentUI();
+}
+
+function micErrorMessage(err) {
+  const kind = err instanceof MicError ? err.kind : 'unknown';
+  const ios = isIOS();
+  switch (kind) {
+    case 'insecure':
+      return 'El micrófono requiere una conexión segura (https://). Abre la app desde su dirección HTTPS; en iPhone es obligatorio.';
+    case 'unsupported':
+      return ios
+        ? 'Este navegador no permite grabar audio. En iPhone usa Safari actualizado (iOS 14.3 o superior) o la app instalada desde Safari.'
+        : 'Este navegador no permite grabar audio. Usa Microsoft Edge, Google Chrome o Firefox actualizados.';
+    case 'denied':
+      return ios
+        ? 'Permiso de micrófono denegado. En iPhone: Ajustes › Apps › Safari › Micrófono › Permitir (o toca “aA” › Ajustes del sitio web › Micrófono). Si usas la app instalada, ciérrala y ábrela de nuevo.'
+        : 'Permiso de micrófono denegado. Haz clic en el candado de la barra de direcciones › Micrófono › Permitir. En Windows revisa Configuración › Privacidad y seguridad › Micrófono.';
+    case 'notfound':
+      return 'No se encontró ningún micrófono. Conecta uno o revisa la configuración de sonido del dispositivo.';
+    case 'busy':
+      return 'El micrófono está en uso por otra app (llamada, FaceTime, Teams, Zoom). Ciérrala e inténtalo de nuevo.';
+    default:
+      return 'No se pudo iniciar la grabación. Recarga la página e inténtalo de nuevo.';
+  }
+}
+
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator) {
+      const lock = await navigator.wakeLock.request('screen');
+      state.wakeLock = lock;
+      lock.addEventListener('release', () => {
+        if (state.wakeLock === lock) state.wakeLock = null;
+      });
+    }
+  } catch {
+    state.wakeLock = null;
+  }
+}
+
+function releaseWakeLock() {
+  try {
+    if (state.wakeLock) state.wakeLock.release();
+  } catch {
+    /* ignore */
+  }
+  state.wakeLock = null;
+}
+
+function liveEnabled() {
+  if (!state.config) return true;
+  return Boolean(state.config.stt && state.config.stt.configured && state.config.stt.live);
+}
+
+async function toggleRecording() {
+  if (state.busyRec) return;
+  if (state.recording) return stopRecording();
+  if (!state.note.consentimiento.otorgado) {
+    toast('Confirma el consentimiento informado del paciente antes de grabar.', { type: 'warn' });
+    $('#consent').focus();
+    return;
+  }
+  if (state.upload) return;
+  if (state.config && state.config.stt && !state.config.stt.configured) {
+    setRecMessage('La transcripción no está configurada en el servidor: se grabará el audio localmente sin transcribir.', 'warn');
+  } else {
+    setRecMessage('');
+  }
+
+  state.live = { lastSpeaker: null, firstSpeaker: null, startIndex: -1, firstText: '', labeled: false, startedText: false };
+  const cap = new CaptureSession({
+    live: liveEnabled(),
+    diarize: state.prefs.diarize,
+    on: {
+      state: (s, d) => setRecStatus(s, d),
+      tick: (ms) => renderTimer(ms),
+      level: (l) => renderLevel(l),
+      interim: (t) => {
+        $('#interim').textContent = t;
+      },
+      final: (t, speaker) => appendFinal(t, speaker),
+      notice: (msg, code) => {
+        if (code !== 'stt_format') setRecMessage(msg, 'warn');
+      },
+      fatal: (code) => {
+        const msg =
+          code === 4002
+            ? 'La transcripción en vivo no está configurada en el servidor. Se sigue grabando; al detener se intentará transcribir el audio completo.'
+            : code === 4004
+              ? 'El proveedor configurado no admite transcripción en vivo. Al detener se transcribirá el audio completo.'
+              : 'La transcripción en vivo no está disponible. Se sigue grabando; al detener se transcribirá el audio completo.';
+        setRecMessage(msg, 'warn');
+      },
+      unauthorized: () => {
+        setRecMessage('Tu sesión expiró. La grabación continúa localmente; inicia sesión de nuevo al terminar para transcribirla.', 'warn');
+      },
+      interrupted: () => {
+        setRecMessage('El micrófono se interrumpió (llamada, otra app o bloqueo de pantalla). Se detuvo la grabación y se conservó el audio.', 'warn');
+        stopRecording();
+      },
+    },
+  });
+
+  state.busyRec = true;
+  updateConsentUI();
+  try {
+    await cap.start();
+  } catch (err) {
+    state.busyRec = false;
+    setRecStatus('idle');
+    setRecMessage(micErrorMessage(err));
+    updateConsentUI();
+    return;
+  }
+  state.busyRec = false;
+  state.capture = cap;
+  state.recording = true;
+  clearAudio();
+  updateRecordUI();
+  requestWakeLock();
+}
+
+async function stopRecording() {
+  const cap = state.capture;
+  if (!cap || state.busyRec) return;
+  state.busyRec = true;
+  updateConsentUI();
+  let result;
+  try {
+    result = await cap.stop();
+  } finally {
+    state.busyRec = false;
+    state.capture = null;
+    state.recording = false;
+    releaseWakeLock();
+    $('#interim').textContent = '';
+    renderLevel(0);
+    updateRecordUI();
+  }
+  if (!result) return;
+  if (result.blob && result.blob.size) {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    setAudio(result.blob, `consulta-${stamp}.${extForMime(result.mimeType)}`);
+  }
+  state.note.transcripcion = $('#transcript').value;
+  saveDraft();
+
+  const sttOk = !state.config || (state.config.stt && state.config.stt.configured);
+  if ((result.liveFailed || !result.liveUsed) && result.blob && result.blob.size && sttOk) {
+    toast('Transcribiendo la grabación completa…');
+    await transcribeAudio(result.blob, state.audio.name);
+    return;
+  }
+  if (result.hadGaps) {
+    setRecMessage('Hubo cortes de conexión durante la grabación. Si falta texto, usa “Re-transcribir grabación” para procesar el audio completo.', 'warn');
+  }
+  if (state.prefs.autoSynth && $('#transcript').value.trim()) synthesize({ auto: true });
+}
+
+/* Añade resultados finales sin perder lo que el usuario ya editó. */
+function appendFinal(text, speaker) {
+  if (!text) return;
+  const ta = $('#transcript');
+  const live = state.live;
+  const focused = document.activeElement === ta;
+  let selStart = ta.selectionStart;
+  let selEnd = ta.selectionEnd;
+  let value = ta.value;
+
+  let insertion = '';
+  if (!live.startedText) {
+    live.startedText = true;
+    insertion = value && !/\n\s*$/.test(value) ? '\n\n' : value && !/\s$/.test(value) ? ' ' : '';
+  } else {
+    insertion = /\s$/.test(value) || !value ? '' : ' ';
+  }
+
+  if (state.prefs.diarize && typeof speaker === 'number') {
+    if (live.lastSpeaker === null) {
+      live.lastSpeaker = speaker;
+      live.firstSpeaker = speaker;
+    } else if (speaker !== live.lastSpeaker) {
+      if (!live.labeled) {
+        live.labeled = true;
+        const label = `Hablante ${live.firstSpeaker + 1}: `;
+        if (live.startIndex >= 0 && value.slice(live.startIndex, live.startIndex + live.firstText.length) === live.firstText) {
+          value = value.slice(0, live.startIndex) + label + value.slice(live.startIndex);
+          if (selStart >= live.startIndex) selStart += label.length;
+          if (selEnd >= live.startIndex) selEnd += label.length;
+        }
+      }
+      insertion = (value ? '\n\n' : '') + `Hablante ${speaker + 1}: `;
+      live.lastSpeaker = speaker;
+    } else if (live.labeled) {
+      // mismo hablante, continúa en la misma línea
+    }
+  }
+
+  if (live.startIndex < 0) {
+    live.startIndex = value.length + insertion.length;
+    live.firstText = text;
+  }
+  value = value + insertion + text;
+  ta.value = value;
+  if (focused) ta.setSelectionRange(selStart, selEnd);
+  else ta.scrollTop = ta.scrollHeight;
+  $('#interim').textContent = '';
+  state.note.transcripcion = value;
+  saveDraft();
+}
+
+/* ════════════════════════ Audio local ════════════════════════ */
+
+function setAudio(blob, name) {
+  clearAudio();
+  const url = URL.createObjectURL(blob);
+  state.audio = { url, blob, name };
+  $('#audioPlayer').src = url;
+  $('#audioDownload').href = url;
+  $('#audioDownload').setAttribute('download', name);
+  $('#audioWrap').hidden = false;
+  updateConsentUI();
+}
+
+function clearAudio() {
+  if (state.audio) {
+    try {
+      URL.revokeObjectURL(state.audio.url);
+    } catch {
+      /* ignore */
+    }
+  }
+  state.audio = null;
+  const player = $('#audioPlayer');
+  player.removeAttribute('src');
+  try {
+    player.load();
+  } catch {
+    /* ignore */
+  }
+  $('#audioWrap').hidden = true;
+}
+
+/* ════════════════════════ Subida de audio ════════════════════════ */
+
+function setUploadMsg(text, tone = 'error') {
+  const el = $('#uploadMsg');
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.dataset.tone = tone;
+}
+
+function setUploadProgress(mode, detail = {}) {
+  const wrap = $('#uploadProgress');
+  const bar = $('#uploadBar');
+  const text = $('#uploadText');
+  if (mode === 'hide') {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  if (mode === 'upload') {
+    bar.value = Math.round(detail.pct * 100);
+    text.textContent = `Subiendo ${Math.round(detail.pct * 100)} % · ${formatBytes(detail.loaded)} de ${formatBytes(detail.total)}`;
+  } else if (mode === 'processing') {
+    bar.removeAttribute('value');
+    text.textContent = `Transcribiendo en el servidor… ${detail.seconds ? `${detail.seconds} s` : ''}`.trim();
+  }
+}
+
+function validateAudioFile(file) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!AUDIO_EXT.includes(ext)) return 'Formato no admitido. Usa m4a, mp3, wav, ogg, aac o webm.';
+  if (file.size > MAX_UPLOAD) return `El archivo pesa ${formatBytes(file.size)}; el límite es 200 MB.`;
+  if (!file.size) return 'El archivo está vacío.';
+  return '';
+}
+
+function uploadXhr(blob, name) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const fd = new FormData();
+    fd.append('diarize', state.prefs.diarize ? '1' : '0');
+    fd.append('audio', blob, name);
+    xhr.open('POST', '/api/transcribe');
+    xhr.timeout = 20 * 60 * 1000;
+    let procTimer = null;
+    const started = Date.now();
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) setUploadProgress('upload', { pct: e.loaded / e.total, loaded: e.loaded, total: e.total });
+    };
+    xhr.upload.onload = () => {
+      setUploadProgress('processing', {});
+      procTimer = setInterval(() => setUploadProgress('processing', { seconds: Math.round((Date.now() - started) / 1000) }), 1000);
+    };
+    const finish = () => clearInterval(procTimer);
+    xhr.onload = () => {
+      finish();
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = null;
+      }
+      if (xhr.status === 401) window.dispatchEvent(new CustomEvent('dross:unauthorized'));
+      if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
+      else reject(new ApiError((data && data.message) || `Error del servidor (${xhr.status}).`, xhr.status, data && data.error));
+    };
+    xhr.onerror = () => {
+      finish();
+      reject(new ApiError('Error de red al subir el audio. Revisa tu conexión y pulsa “Reintentar”.', 0, 'network'));
+    };
+    xhr.ontimeout = () => {
+      finish();
+      reject(new ApiError('La transcripción tardó demasiado. Pulsa “Reintentar” o usa un archivo más corto.', 0, 'timeout'));
+    };
+    xhr.onabort = () => {
+      finish();
+      reject(new ApiError('Subida cancelada.', 0, 'aborted'));
+    };
+    state.upload = { xhr, name };
+    xhr.send(fd);
+  });
+}
+
+async function transcribeAudio(blob, name) {
+  if (state.upload) return;
+  setUploadMsg('');
+  $('#uploadRetry').hidden = true;
+  $('#uploadCancel').hidden = false;
+  state.lastUpload = { blob, name };
+  setUploadProgress('upload', { pct: 0, loaded: 0, total: blob.size });
+  updateConsentUI();
+  try {
+    const data = await uploadXhr(blob, name);
+    state.upload = null;
+    setUploadProgress('hide');
+    $('#uploadCancel').hidden = true;
+    const applied = await applyTranscript(data.text || '');
+    if (applied) {
+      toast(`Transcripción lista${data.duration ? ` (${formatDuration(data.duration * 1000)} de audio)` : ''}.`, { type: 'ok' });
+      if (state.prefs.autoSynth) synthesize({ auto: true, skipConfirm: true });
+    }
+  } catch (err) {
+    state.upload = null;
+    setUploadProgress('hide');
+    $('#uploadCancel').hidden = true;
+    if (err.code === 'aborted') {
+      setUploadMsg('Subida cancelada.', 'warn');
+    } else {
+      setUploadMsg(err.message);
+      const retryable = ['network', 'timeout', 'stt_network', 'stt_timeout', 'stt_unavailable', 'stt_rate_limit'].includes(err.code) || err.status >= 500;
+      $('#uploadRetry').hidden = !retryable;
+    }
+  } finally {
+    updateConsentUI();
+  }
+}
+
+/** Coloca el texto en la transcripción. Si ya hay texto, pregunta qué hacer. */
+async function applyTranscript(text) {
+  const ta = $('#transcript');
+  if (!text.trim()) return false;
+  let mode = 'replace';
+  if (ta.value.trim()) {
+    mode = await choiceDialog('Ya hay una transcripción', '¿Qué hacer con el nuevo texto transcrito?', [
+      { value: 'replace', label: 'Reemplazar', primary: true },
+      { value: 'append', label: 'Añadir al final' },
+      { value: '', label: 'Cancelar' },
+    ]);
+    if (!mode) return false;
+  }
+  ta.value = mode === 'append' ? `${ta.value.replace(/\s+$/, '')}\n\n${text}` : text;
+  state.note.transcripcion = ta.value;
+  saveDraft();
+  return true;
+}
+
+function bindUpload() {
+  $('#fileInput').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!state.note.consentimiento.otorgado) {
+      toast('Confirma el consentimiento informado antes de subir audio.', { type: 'warn' });
+      return;
+    }
+    const problem = validateAudioFile(file);
+    if (problem) {
+      setUploadMsg(problem);
+      return;
+    }
+    setAudio(file, file.name);
+    transcribeAudio(file, file.name);
+  });
+  $('#uploadCancel').addEventListener('click', () => {
+    if (state.upload) state.upload.xhr.abort();
+  });
+  $('#uploadRetry').addEventListener('click', () => {
+    if (state.lastUpload) transcribeAudio(state.lastUpload.blob, state.lastUpload.name);
+  });
+  $('#retranscribeBtn').addEventListener('click', () => {
+    if (state.audio) transcribeAudio(state.audio.blob, state.audio.name);
+  });
+}
+
+/* ════════════════════════ Síntesis SOAP ════════════════════════ */
+
+async function synthesize({ auto = false, skipConfirm = false } = {}) {
+  if (state.synthBusy) return;
+  const transcript = $('#transcript').value.trim();
+  if (!transcript) {
+    if (!auto) toast('No hay transcripción para generar la nota.', { type: 'warn' });
+    return;
+  }
+  if (!skipConfirm && hasClinicalContent(state.note)) {
+    const ok = await confirmDialog('Reemplazar la nota', 'La nota SOAP y el plan actuales se reemplazarán con una nueva síntesis de la transcripción. ¿Continuar?', 'Reemplazar');
+    if (!ok) return;
+  } else if (skipConfirm && hasClinicalContent(state.note)) {
+    const ok = await confirmDialog('Generar nota', 'La transcripción está lista. ¿Reemplazar la nota y el plan actuales con una nueva síntesis?', 'Generar', 'Mantener nota actual');
+    if (!ok) return;
+  }
+  state.synthBusy = true;
+  const btn = $('#synthBtn');
+  btn.disabled = true;
+  btn.classList.add('is-busy');
+  $('span', btn).textContent = 'Generando nota…';
+  try {
+    const { nota } = await api('/api/synthesize', {
+      method: 'POST',
+      body: { transcripcion: transcript, fecha_consulta: todayISO() },
+      retries: 1,
+    });
+    const n = state.note;
+    n.paciente = nota.paciente || '';
+    n.fecha = nota.fecha || todayISO();
+    n.edad = nota.edad || '';
+    n.S = nota.S || '';
+    n.O = nota.O || '';
+    n.A = nota.A || '';
+    n.P = nota.P || '';
+    n.proxima_cita = nota.proxima_cita || '';
+    n.plan = (nota.plan || []).map(planItem);
+    n.advertencias = (nota.advertencias || []).map(String);
+    n.transcripcion = $('#transcript').value;
+    renderNoteFields();
+    renderPlan();
+    touch();
+    switchView('note');
+    const w = n.advertencias.length;
+    toast(w ? `Nota generada con ${w} advertencia${w === 1 ? '' : 's'} para revisar.` : 'Nota generada. Revísala antes de guardar.', { type: w ? 'warn' : 'ok', timeout: 7000 });
+    $('#f-paciente').focus({ preventScroll: true });
+  } catch (err) {
+    toast(err.message || 'No se pudo generar la nota.', { type: 'error', timeout: 9000 });
+  } finally {
+    state.synthBusy = false;
+    btn.disabled = false;
+    btn.classList.remove('is-busy');
+    $('span', btn).textContent = 'Generar nota SOAP';
+  }
+}
+
+/* ════════════════════════ Diálogos ════════════════════════ */
+
+function choiceDialog(title, text, choices) {
+  const d = $('#dlgConfirm');
+  $('#confirmTitle').textContent = title;
+  $('#confirmText').textContent = text;
+  const actions = $('#confirmActions');
+  return new Promise((resolve) => {
+    let result = '';
+    actions.replaceChildren(
+      ...choices.map((c) =>
+        h('button', {
+          type: 'button',
+          class: `btn ${c.danger ? 'btn-danger' : c.primary ? 'btn-primary' : 'btn-ghost'}`,
+          text: c.label,
+          onclick: () => {
+            result = c.value;
+            closeDialog(d, c.value);
+          },
+        })
+      )
+    );
+    const onClose = () => {
+      d.removeEventListener('close', onClose);
+      resolve(result);
+    };
+    d.addEventListener('close', onClose);
+    openDialog(d);
+    const primary = $('.btn-primary, .btn-danger', actions);
+    if (primary) primary.focus();
+  });
+}
+
+async function confirmDialog(title, text, okLabel = 'Aceptar', cancelLabel = 'Cancelar', danger = false) {
+  const v = await choiceDialog(title, text, [
+    { value: '', label: cancelLabel },
+    { value: 'ok', label: okLabel, primary: !danger, danger },
+  ]);
+  return v === 'ok';
+}
+
+function bindDialogs() {
+  for (const d of $$('dialog')) {
+    for (const b of $$('[data-close]', d)) b.addEventListener('click', () => closeDialog(d));
+    d.addEventListener('click', (e) => {
+      if (e.target === d && d.id !== 'dlgPrivacy') closeDialog(d);
+    });
+  }
+  $('#dlgPrivacy').addEventListener('cancel', (e) => e.preventDefault());
+  $('#privacyAck').addEventListener('change', (e) => {
+    $('#privacyOk').disabled = !e.target.checked;
+  });
+  $('#privacyOk').addEventListener('click', () => {
+    sessionFlag('dross.privacy', true);
+    closeDialog($('#dlgPrivacy'));
+  });
+  $('#privacyBtn').addEventListener('click', () => {
+    closeDialog($('#dlgMenu'));
+    $('#privacyAck').checked = true;
+    $('#privacyOk').disabled = false;
+    openDialog($('#dlgPrivacy'));
+  });
+  $('#printBtn').addEventListener('click', () => window.print());
+  $('#previewSave').addEventListener('click', async () => {
+    closeDialog($('#dlgPreview'));
+    await saveNote();
+  });
+}
+
+/* ════════════════════════ Menú / ajustes / sesión ════════════════════════ */
+
+function renderServices() {
+  const c = state.config;
+  const list = $('#serviceList');
+  if (!c) {
+    list.replaceChildren(h('li', { class: 'hint', text: 'No se pudo leer la configuración del servidor.' }));
+    return;
+  }
+  const item = (name, ok, detail) =>
+    h('li', { class: 'service' }, h('span', { class: 'chip', dataset: { tone: ok ? 'ok' : 'warn' }, text: ok ? 'Activo' : 'Sin configurar' }), h('span', { class: 'service-name', text: name }), h('span', { class: 'hint', text: detail }));
+  list.replaceChildren(
+    item('Transcripción', c.stt.configured, `${c.stt.provider === 'google' ? 'Google Speech-to-Text' : 'Deepgram nova-3'} · ${c.stt.live ? 'en vivo y archivos' : 'solo archivos'}`),
+    item('Síntesis SOAP', c.llm.configured, `${c.llm.provider === 'claude' ? 'Claude' : 'Gemini'} · ${c.llm.model}`),
+    item('Google Sheets', c.sheets.configured, 'Apps Script')
+  );
+  $('#versionText').textContent = `DR.OSS SOAP notes v${c.version}`;
+}
+
+function bindMenu() {
+  $('#menuBtn').addEventListener('click', () => {
+    renderServices();
+    $('#prefCurrency').value = state.prefs.currency;
+    $('#prefCsvSep').value = state.prefs.csvSep;
+    renderInstallBox();
+    openDialog($('#dlgMenu'));
+  });
+  $('#prefCurrency').addEventListener('change', (e) => {
+    state.prefs.currency = e.target.value;
+    savePrefs();
+    renderPlan();
+    updateMetrics();
+  });
+  $('#prefCsvSep').addEventListener('change', (e) => {
+    state.prefs.csvSep = e.target.value;
+    savePrefs();
+  });
+  $('#logoutBtn').addEventListener('click', async () => {
+    if (state.recording) {
+      toast('Detén la grabación antes de cerrar sesión.', { type: 'warn' });
+      return;
+    }
+    saveDraft.flush();
+    try {
+      await api('/api/logout', { method: 'POST' });
+    } catch {
+      /* se redirige igualmente */
+    }
+    location.replace('/login.html');
+  });
+  $('#wipeBtn').addEventListener('click', async () => {
+    const ok = await confirmDialog(
+      'Borrar datos locales',
+      'Se eliminarán el historial, el borrador y las preferencias guardadas en este dispositivo. Las filas ya enviadas a Google Sheets no se ven afectadas. ¿Continuar?',
+      'Borrar todo',
+      'Cancelar',
+      true
+    );
+    if (!ok) return;
+    for (const k of Object.values(KEYS)) storage.remove(k);
+    closeDialog($('#dlgMenu'));
+    clearAudio();
+    loadNote(emptyNote());
+    renderHistory();
+    toast('Datos locales eliminados.');
+  });
+  $('#newNoteBtn').addEventListener('click', newNote);
+}
+
+function renderInstallBox() {
+  const box = $('#installBox');
+  const btn = $('#installBtn');
+  const text = $('#installText');
+  if (isStandalone()) {
+    box.hidden = true;
+    return;
+  }
+  if (state.installPrompt) {
+    box.hidden = false;
+    btn.hidden = false;
+    text.textContent = 'Instala DR.OSS como aplicación en este equipo (ventana propia y acceso desde el menú Inicio).';
+  } else if (isIOS()) {
+    box.hidden = false;
+    btn.hidden = true;
+    text.textContent = 'En iPhone: abre esta página en Safari, toca Compartir y elige “Añadir a pantalla de inicio”.';
+  } else {
+    box.hidden = false;
+    btn.hidden = true;
+    text.textContent = 'En Edge o Chrome: menú ⋯ › Aplicaciones › Instalar este sitio como aplicación.';
+  }
+}
+
+function bindInstall() {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.installPrompt = e;
+  });
+  window.addEventListener('appinstalled', () => {
+    state.installPrompt = null;
+    toast('Aplicación instalada.', { type: 'ok' });
+  });
+  $('#installBtn').addEventListener('click', async () => {
+    const p = state.installPrompt;
+    if (!p) return;
+    state.installPrompt = null;
+    try {
+      await p.prompt();
+      await p.userChoice;
+    } catch {
+      /* ignore */
+    }
+    renderInstallBox();
+  });
+}
+
+let unauthorizedShown = false;
+function onUnauthorized() {
+  saveDraft.flush();
+  if (state.recording || unauthorizedShown) return;
+  unauthorizedShown = true;
+  choiceDialog('Sesión expirada', 'Tu sesión expiró. El borrador quedó guardado en este dispositivo. Inicia sesión de nuevo para continuar.', [
+    { value: 'login', label: 'Iniciar sesión', primary: true },
+  ]).then(() => {
+    location.href = '/login.html';
+  });
+}
+
+function updateNetStatus() {
+  const chip = $('#netStatus');
+  const online = navigator.onLine !== false;
+  chip.textContent = online ? 'En línea' : 'Sin conexión';
+  chip.dataset.tone = online ? 'ok' : 'error';
+}
+
+async function loadConfig() {
+  try {
+    state.config = await api('/api/config', { retries: 2 });
+  } catch {
+    state.config = null;
+    return;
+  }
+  const c = state.config;
+  const missing = [];
+  if (!c.stt.configured) missing.push('transcripción');
+  if (!c.llm.configured) missing.push('síntesis IA');
+  if (missing.length) toast(`Servidor sin configurar: ${missing.join(' y ')}. Revisa el archivo .env.`, { type: 'warn', timeout: 9000 });
+}
+
+/* ════════════════════════ Arranque ════════════════════════ */
+
+function registerSW() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
+}
+
+function bindCaptureControls() {
+  $('#recBtn').addEventListener('click', toggleRecording);
+  $('#transcript').addEventListener('input', (e) => {
+    state.note.transcripcion = e.target.value;
+    saveDraft();
+  });
+  $('#synthBtn').addEventListener('click', () => synthesize());
+  $('#clearTranscript').addEventListener('click', async () => {
+    if (!$('#transcript').value.trim()) return;
+    if (state.recording) {
+      toast('Detén la grabación antes de limpiar la transcripción.', { type: 'warn' });
+      return;
+    }
+    if (!(await confirmDialog('Limpiar transcripción', '¿Borrar el texto de la transcripción? La nota SOAP no se modifica.', 'Limpiar'))) return;
+    $('#transcript').value = '';
+    state.note.transcripcion = '';
+    saveDraft();
+  });
+  const autoSynth = $('#prefAutoSynth');
+  const diarize = $('#prefDiarize');
+  autoSynth.checked = state.prefs.autoSynth;
+  diarize.checked = state.prefs.diarize;
+  autoSynth.addEventListener('change', () => {
+    state.prefs.autoSynth = autoSynth.checked;
+    savePrefs();
+  });
+  diarize.addEventListener('change', () => {
+    state.prefs.diarize = diarize.checked;
+    savePrefs();
+    if (state.recording) toast('El cambio se aplicará en la próxima grabación.');
+  });
+  $('#previewBtn').addEventListener('click', () => showPreview());
+  $('#saveBtn').addEventListener('click', saveNote);
+  $('#sheetsBtn').addEventListener('click', () => sendToSheets(state.note.id));
+  $('#historySearch').addEventListener('input', debounce(renderHistory, 150));
+  $('#exportCsv').addEventListener('click', exportCsv);
+}
+
+function init() {
+  registerSW();
+  loadPrefs();
+  buildLevelMeter();
+  renderLevel(0);
+  renderTimer(0);
+
+  const draft = storage.get(KEYS.draft, null);
+  const restored = draft && typeof draft === 'object' && draft.id;
+  state.note = restored ? normalizeLoaded(draft) : emptyNote();
+  const saved = restored && getHistory().find((n) => n.id === state.note.id);
+  state.savedSnapshot = saved ? snapshot(saved) : '';
+
+  bindTabs();
+  bindNote();
+  bindPlan();
+  bindConsent();
+  bindUpload();
+  bindCaptureControls();
+  bindDialogs();
+  bindMenu();
+  bindInstall();
+
+  renderNoteFields();
+  renderPlan();
+  updateMetrics();
+  updateRecordUI();
+  updateNetStatus();
+
+  let initialView = 'capture';
+  try {
+    initialView = window.sessionStorage.getItem('dross.view') || 'capture';
+  } catch {
+    /* ignore */
+  }
+  switchView(['capture', 'note', 'plan', 'history'].includes(initialView) ? initialView : 'capture');
+
+  if (!storage.available) $('#storageBanner').hidden = false;
+  if (restored && (hasClinicalContent(state.note) || state.note.transcripcion)) toast('Se restauró el borrador de la última sesión.');
+
+  if (!sessionFlag('dross.privacy')) openDialog($('#dlgPrivacy'));
+
+  window.addEventListener('online', () => {
+    updateNetStatus();
+    retryPendingSheets();
+  });
+  window.addEventListener('offline', updateNetStatus);
+  window.addEventListener('dross:unauthorized', onUnauthorized);
+  window.addEventListener('beforeunload', (e) => {
+    saveDraft.flush();
+    if (state.recording || state.upload) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.recording && !state.wakeLock) requestWakeLock();
+    if (document.visibilityState === 'hidden') saveDraft.flush();
+  });
+
+  loadConfig();
+  loadCatalog();
+  setTimeout(retryPendingSheets, 4000);
+}
+
+init();
