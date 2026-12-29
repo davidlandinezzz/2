@@ -136,6 +136,7 @@ El servidor no arranca sin `APP_PASSWORD` (mínimo 8 caracteres). Si faltan clav
 | `GOOGLE_STT_API_KEY` | Con Google | API key de Google Cloud con Speech-to-Text habilitado. |
 | `LLM_PROVIDER` | No (`gemini`) | `gemini` o `claude`. |
 | `LLM_MODEL` | No | Por defecto `gemini-3.8-flash` (Gemini) o `claude-sonnet-5-5` (Claude). |
+| `LLM_FALLBACK_MODELS` | No | Modelos de respaldo separados por comas, usados si el principal está saturado (429/5xx) o no existe (404). Por defecto con Gemini: `gemini-3.5-flash,gemini-3.5-flash-lite,gemini-2.5-flash`. `none` los desactiva. |
 | `LLM_API_KEY` | **Sí** para síntesis | Clave del proveedor elegido. |
 | `GOOGLE_SCRIPT_URL` | Para Sheets | URL `/exec` del Apps Script desplegado. |
 | `SHEETS_TOKEN` | Para Sheets | Token compartido con el Apps Script (genera uno largo y aleatorio). |
@@ -200,7 +201,7 @@ La URL del script es pública, pero sin el token correcto no se escribe nada. El
 
 **Google Speech-to-Text (alternativa).** `STT_PROVIDER=google`. Transcribe archivos `wav`, `mp3`, `ogg` y `webm` de hasta 10 MB (límite del envío directo de Google); no admite `m4a`/`aac`. Con este proveedor no hay transcripción en vivo: la app graba y transcribe el audio completo al detener.
 
-**Síntesis (LLM).** `LLM_PROVIDER=gemini` o `claude`, con el modelo en `LLM_MODEL`. El servidor exige **solo JSON** y lo procesa de forma defensiva: elimina bloques markdown o texto extra, reintenta una vez si el JSON no es válido, y normaliza el resultado (fases exactas, piezas en Sistema Universal —si llega un número que solo existe en FDI, como 46, lo convierte a Universal (30) y lo deja en advertencias—, superficies, costos numéricos, códigos CDT con formato `D####`). Lo dudoso se agrega a `advertencias`.
+**Síntesis (LLM).** `LLM_PROVIDER=gemini` o `claude`, con el modelo en `LLM_MODEL`. El servidor exige **solo JSON** y lo procesa de forma defensiva: elimina bloques markdown o texto extra, reintenta hasta 3 veces por modelo con espera creciente si el proveedor está saturado (429/5xx), pasa a los modelos de respaldo (`LLM_FALLBACK_MODELS`) si el principal sigue fallando o no existe, reintenta una vez si el JSON no es válido, y normaliza el resultado (fases exactas, piezas en Sistema Universal —si llega un número que solo existe en FDI, como 46, lo convierte a Universal (30) y lo deja en advertencias—, superficies, costos numéricos, códigos CDT con formato `D####`). Lo dudoso se agrega a `advertencias`.
 
 El prompt del sistema (`lib/llm/prompt.js`) incluye literalmente las 7 reglas de síntesis, el formato de salida, la guía de fases, la referencia del Sistema Universal, la conversión FDI → Universal y el catálogo base CDT.
 
@@ -338,6 +339,9 @@ Códigos de cierre del WebSocket: `4001` no autorizado · `4002` STT sin configu
 | Permiso de micrófono denegado en iPhone | Ajustes → Apps → Safari → Micrófono → Permitir (o "aA" → Ajustes del sitio web). Si usas la app instalada, ciérrala y ábrela de nuevo. |
 | Permiso denegado en Windows | Candado de la barra de direcciones → Micrófono → Permitir; y Configuración → Privacidad y seguridad → Micrófono. |
 | "Grabando (sin vivo)" | Falta `DEEPGRAM_API_KEY`, el proveedor es Google o la clave fue rechazada. El audio se conserva y se transcribe al detener si hay proveedor configurado. |
+| "El proveedor de IA está saturado o caído (503)" | Google o Anthropic no tienen capacidad en ese momento. La app ya reintentó y probó los modelos de respaldo; espera unos minutos y pulsa **Generar nota SOAP** de nuevo (la transcripción no se pierde). En Render → *Logs* verás `llm_call_failed` con el modelo y el código. |
+| "El proveedor de IA rechazó la clave" | `LLM_API_KEY` mal copiada (espacios, incompleta) o de otro proveedor. En Render → *Environment* pégala de nuevo y guarda. |
+| "Límite de uso del proveedor de IA alcanzado" | Plan gratuito de Gemini: límite por minuto o por día. Espera o activa la facturación en Google AI Studio. |
 | "No se detectó voz en el archivo" | El audio está en silencio, muy bajo o en otro idioma. |
 | Sheets: "El Apps Script no devolvió JSON" | La implementación no tiene acceso "Cualquier persona" o la URL no es la de `/exec`. |
 | Sheets: "El token no coincide" | `SHEETS_TOKEN` del `.env` y la propiedad del script deben ser idénticos. |
