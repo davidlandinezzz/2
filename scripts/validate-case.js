@@ -2,7 +2,7 @@
 'use strict';
 
 /*
- * Valida la síntesis SOAP con el caso clínico de prueba (caries profunda en 46)
+ * Valida la síntesis SOAP con el caso clínico de prueba (caries profunda en la pieza 30, Sistema Universal)
  * contra un servidor en ejecución con LLM_API_KEY configurada.
  *
  * Uso:
@@ -11,7 +11,7 @@
  *   BASE_URL=https://mi-app.example npm run validate:case
  *
  * Los LLM no son deterministas: se verifican hechos clínicos clave (no el texto
- * exacto). El JSON de referencia está en test/fixtures/caso-46.expected.json.
+ * exacto). El JSON de referencia está en test/fixtures/caso-30.expected.json.
  */
 
 require('dotenv').config();
@@ -20,7 +20,7 @@ const path = require('path');
 
 const BASE = (process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
 const PASSWORD = process.env.APP_PASSWORD;
-const transcript = fs.readFileSync(path.join(__dirname, '..', 'test', 'fixtures', 'caso-46.txt'), 'utf8');
+const transcript = fs.readFileSync(path.join(__dirname, '..', 'test', 'fixtures', 'caso-30.txt'), 'utf8');
 
 async function main() {
   if (!PASSWORD) throw new Error('Define APP_PASSWORD en .env');
@@ -52,19 +52,20 @@ async function main() {
     ['Próxima cita 2027-01-08', n.proxima_cita === '2027-01-08'],
     ['S conserva negaciones (niega dolor espontáneo/nocturno)', /niega|no refiere|sin dolor/i.test(n.S)],
     ['S no afirma dolor espontáneo', !/(presenta|refiere) dolor espont/i.test(n.S)],
-    ['O menciona 46 y prueba de frío', /46/.test(n.O) && /fr[ií]o/i.test(n.O)],
+    ['O menciona 30 y prueba de frío', /\b30\b/.test(n.O) && /fr[ií]o/i.test(n.O)],
     ['A: pulpitis reversible', /pulpitis reversible/i.test(n.A)],
-    ['D2392 · 46 · MO · Realizado hoy · 120', (() => {
+    ['Ninguna pieza en FDI (46/47)', !n.plan.some((p) => /\b4[67]\b/.test(p.pieza))],
+    ['D2392 · 30 · MO · Realizado hoy · 120', (() => {
       const p = find('D2392');
-      return p && p.pieza === '46' && sameSurface(p.superficie, 'MO') && p.fase === 'Realizado hoy' && p.costo === 120;
+      return p && p.pieza === '30' && sameSurface(p.superficie, 'MO') && p.fase === 'Realizado hoy' && p.costo === 120;
     })()],
-    ['D0220 · 46 · Realizado hoy · 25', (() => {
+    ['D0220 · 30 · Realizado hoy · 25', (() => {
       const p = find('D0220');
       return p && p.fase === 'Realizado hoy' && p.costo === 25;
     })()],
-    ['D2391 · 47 · O · Fase 2 · 85', (() => {
+    ['D2391 · 31 · O · Fase 2 · 85', (() => {
       const p = find('D2391');
-      return p && p.pieza === '47' && p.superficie === 'O' && p.fase === 'Fase 2 · Restaurador' && p.costo === 85;
+      return p && p.pieza === '31' && p.superficie === 'O' && p.fase === 'Fase 2 · Restaurador' && p.costo === 85;
     })()],
     ['D0274 en Fase 1 · Control', (() => {
       const p = find('D0274');

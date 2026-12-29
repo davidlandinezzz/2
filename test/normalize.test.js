@@ -7,12 +7,12 @@ const path = require('path');
 
 process.env.APP_PASSWORD = process.env.APP_PASSWORD || 'test-password-123';
 
-const { extractJson, normalizeNote, planTotal, parseCost, _test } = require('../lib/normalize');
+const { extractJson, normalizeNote, planTotal, parseCost, fdiToUniversal, _test } = require('../lib/normalize');
 const { buildRow, planToString, HEADERS } = require('../lib/sheets');
 const { _test: dg } = require('../lib/stt/deepgram');
 const { SYSTEM_PROMPT } = require('../lib/llm/prompt');
 
-const expected = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'caso-46.expected.json'), 'utf8'));
+const expected = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'caso-30.expected.json'), 'utf8'));
 
 test('extractJson: JSON limpio, con bloque markdown y con texto extra', () => {
   assert.equal(extractJson('{"a":1}').value.a, 1);
@@ -29,7 +29,7 @@ test('el prompt del sistema contiene literalmente las 7 reglas', () => {
     '2) Separar lo que refiere el paciente (S) de lo que observa el clínico (O), atribuyendo a cada hablante si hay varios.',
     '3) Respetar negaciones sin convertirlas en afirmaciones.',
     '4) Redactar en español clínico conciso, frases cortas, sin muletillas ni repeticiones, corrigiendo errores evidentes de dictado sin alterar el sentido.',
-    '5) Notación dental FDI (11–48 permanentes, 51–85 temporales; convertir numeración Universal/ADA a FDI si se dicta en otro sistema) y superficies con letras M, D, O, V (o B), L (o P), I.',
+    '5) Notación dental del Sistema Universal (1–32 permanentes, A–T temporales; convertir FDI a Universal si se dicta en ese sistema) y superficies con letras M, D, O, I, B o F (vestibular) y L (o P).',
     '6) Si hay ambigüedad o contradicción, no resolverla y añadirla a advertencias para revisión del odontólogo.',
     '7) Devolver SOLO el objeto JSON válido, sin texto extra ni bloques markdown.',
   ];
@@ -39,7 +39,7 @@ test('el prompt del sistema contiene literalmente las 7 reglas', () => {
   }
 });
 
-test('normalizeNote: el JSON esperado del caso 46 se conserva intacto', () => {
+test('normalizeNote: el JSON esperado del caso 30 se conserva intacto', () => {
   const out = normalizeNote(expected, { fechaConsulta: '2026-11-26' });
   assert.deepEqual(out, expected);
   assert.equal(planTotal(out.plan), 275);
@@ -54,7 +54,7 @@ test('normalizeNote: corrige tipos, fases y superficies; advierte lo dudoso', ()
     plan: [
       { cdt: 'd2393', pieza: 36, superficie: 'mesio-ocluso-distal', fase: 'fase 2 - restaurador', costo: '$1.200,50' },
       { cdt: 'X123', descripcion: 'Algo raro', fase: 'hoy' },
-      { cdt: 'D3120', descripcion: 'Protección pulpar', pieza: '19', fase: 'otra cosa' },
+      { cdt: 'D3120', descripcion: 'Protección pulpar', pieza: '40', fase: 'otra cosa' },
       { cdt: '', descripcion: '' },
       'basura',
     ],
@@ -68,7 +68,7 @@ test('normalizeNote: corrige tipos, fases y superficies; advierte lo dudoso', ()
   assert.deepEqual(out.plan[0], {
     cdt: 'D2393',
     descripcion: 'Resina compuesta posterior, 3 superficies',
-    pieza: '36',
+    pieza: '19',
     superficie: 'MOD',
     fase: 'Fase 2 · Restaurador',
     costo: 1200.5,
@@ -80,7 +80,8 @@ test('normalizeNote: corrige tipos, fases y superficies; advierte lo dudoso', ()
   assert.match(adv, /Una sola advertencia/);
   assert.match(adv, /X123/);
   assert.match(adv, /D3120 fuera del catálogo/);
-  assert.match(adv, /Pieza "19"/);
+  assert.match(adv, /Pieza "40"/);
+  assert.match(adv, /Pieza 36 \(FDI\) convertida a 19 \(Universal\)/);
   assert.match(adv, /Fase "otra cosa"/);
 });
 
@@ -89,7 +90,7 @@ test('normalizeNote sin advertencias (envío a Sheets) no agrega textos nuevos',
   assert.deepEqual(out.advertencias, []);
 });
 
-test('parseCost y validaciones FDI', () => {
+test('parseCost y validaciones del Sistema Universal', () => {
   assert.equal(parseCost('120'), 120);
   assert.equal(parseCost('1,250.00'), 1250);
   assert.equal(parseCost('1.250,75'), 1250.75);
@@ -97,10 +98,16 @@ test('parseCost y validaciones FDI', () => {
   assert.equal(parseCost('1.200'), 1200);
   assert.equal(parseCost('sin costo'), '');
   assert.equal(parseCost(-5), '');
-  assert.equal(_test.normPieza('46').invalid, false);
-  assert.equal(_test.normPieza('85').invalid, false);
-  assert.equal(_test.normPieza('30').invalid, true);
+  assert.deepEqual(_test.normPieza('30'), { value: '30', invalid: false, converted: [] });
+  assert.equal(_test.normPieza('k').value, 'K');
+  assert.equal(_test.normPieza('#3 y 14').value, '3 y 14');
+  assert.equal(_test.normPieza('U').invalid, true);
+  assert.equal(_test.normPieza('0').invalid, true);
+  assert.equal(_test.normPieza('40').invalid, true);
+  assert.deepEqual(_test.normPieza('46'), { value: '30', invalid: false, converted: [['46', '30']] });
+  assert.equal(_test.normPieza('46, 47').value, '30, 31');
   assert.equal(_test.normSurface('V L').value, 'VL');
+  assert.equal(_test.normSurface('disto facial').value, 'DF');
   assert.equal(_test.toIsoDate('8 de enero de 2027'), '2027-01-08');
 });
 
@@ -110,7 +117,7 @@ test('fila de Google Sheets: 11 columnas y formato del plan', () => {
   assert.equal(row[0], '2026-11-26');
   assert.equal(row[8], 275);
   const plan = planToString(expected.plan);
-  assert.ok(plan.includes('D2392 #46 MO Realizado hoy 120.00'));
+  assert.ok(plan.includes('D2392 #30 MO Realizado hoy 120.00'));
   assert.ok(plan.includes('D1110 Fase 3 · Mantenimiento'));
   assert.ok(plan.startsWith('[sin código: Consulta / evaluación oral (tipo no especificado)] Realizado hoy 45.00'));
 });
@@ -129,4 +136,14 @@ test('Deepgram: transcripción con hablantes y hablante dominante', () => {
   assert.equal(dg.buildFileTranscript(json, true), 'Hablante 1: Buenos días. ¿Qué le trae?\n\nHablante 2: Me duele una muela.');
   assert.equal(dg.buildFileTranscript(json, false), 'hola doctora me duele');
   assert.equal(dg.dominantSpeaker([{ speaker: 1 }, { speaker: 0 }, { speaker: 1 }]), 1);
+});
+
+test('conversión FDI → Universal en toda la dentición', () => {
+  const pares = {
+    18: '1', 11: '8', 21: '9', 28: '16', 38: '17', 31: '24', 41: '25', 46: '30', 48: '32',
+    55: 'A', 51: 'E', 61: 'F', 65: 'J', 75: 'K', 71: 'O', 81: 'P', 85: 'T',
+  };
+  for (const [fdi, uni] of Object.entries(pares)) assert.equal(fdiToUniversal(Number(fdi)), uni, `FDI ${fdi}`);
+  assert.equal(fdiToUniversal(19), null);
+  assert.equal(fdiToUniversal(56), null);
 });

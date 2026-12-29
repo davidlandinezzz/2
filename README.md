@@ -56,7 +56,7 @@ El plan gratuito de Render se apaga tras 15 minutos sin uso y tarda cerca de un 
 
 **Nota SOAP y plan CDT**
 - Campos editables: paciente, fecha, edad, S, O, A, P, próxima cita y **advertencias** resaltadas.
-- Plan editable por filas: código CDT (autocompleta la descripción con el catálogo base), pieza FDI, superficie, fase, costo. Validación visual de pieza FDI y superficies. Total y subtotales por fase.
+- Plan editable por filas: código CDT (autocompleta la descripción con el catálogo base), pieza en **Sistema Universal** (1–32 permanentes, A–T temporales), superficie, fase, costo. Validación visual de pieza y superficies (M, D, O, I, B/F, L/P). Total y subtotales por fase.
 - **Vista previa** con la nota completa y el plan agrupado por fase en tablas con subtotales y total general; imprimible / PDF.
 
 **Guardado**
@@ -188,7 +188,7 @@ Nota: la app instalada tiene su propio almacenamiento, separado de Safari (hay q
 6. Prueba: guarda una nota en la app. La primera fila crea y formatea los encabezados.
 
 Columnas: `Fecha`, `Paciente`, `Edad`, `S`, `O`, `A`, `P`, `Plan CDT`, `Total`, `Próxima cita`, `Advertencias`.
-Formato de `Plan CDT`: `código #pieza superficie fase costo; …` — por ejemplo `D2392 #46 MO Realizado hoy 120.00; D2391 #47 O Fase 2 · Restaurador 85.00`. Las filas sin código aparecen como `[sin código: descripción]`.
+Formato de `Plan CDT`: `código #pieza superficie fase costo; …` — por ejemplo `D2392 #30 MO Realizado hoy 120.00; D2391 #31 O Fase 2 · Restaurador 85.00`. Las filas sin código aparecen como `[sin código: descripción]`.
 
 La URL del script es pública, pero sin el token correcto no se escribe nada. El script neutraliza textos que empiecen con `=`, `+`, `-` o `@` para evitar inyección de fórmulas. Si actualizas el código del script, crea una **nueva versión** de la implementación (Implementar → Gestionar implementaciones → editar → Nueva versión) para conservar la misma URL.
 
@@ -200,9 +200,9 @@ La URL del script es pública, pero sin el token correcto no se escribe nada. El
 
 **Google Speech-to-Text (alternativa).** `STT_PROVIDER=google`. Transcribe archivos `wav`, `mp3`, `ogg` y `webm` de hasta 10 MB (límite del envío directo de Google); no admite `m4a`/`aac`. Con este proveedor no hay transcripción en vivo: la app graba y transcribe el audio completo al detener.
 
-**Síntesis (LLM).** `LLM_PROVIDER=gemini` o `claude`, con el modelo en `LLM_MODEL`. El servidor exige **solo JSON** y lo procesa de forma defensiva: elimina bloques markdown o texto extra, reintenta una vez si el JSON no es válido, y normaliza el resultado (fases exactas, notación FDI, superficies, costos numéricos, códigos CDT con formato `D####`). Lo dudoso se agrega a `advertencias`.
+**Síntesis (LLM).** `LLM_PROVIDER=gemini` o `claude`, con el modelo en `LLM_MODEL`. El servidor exige **solo JSON** y lo procesa de forma defensiva: elimina bloques markdown o texto extra, reintenta una vez si el JSON no es válido, y normaliza el resultado (fases exactas, piezas en Sistema Universal —si llega un número que solo existe en FDI, como 46, lo convierte a Universal (30) y lo deja en advertencias—, superficies, costos numéricos, códigos CDT con formato `D####`). Lo dudoso se agrega a `advertencias`.
 
-El prompt del sistema (`lib/llm/prompt.js`) incluye literalmente las 7 reglas de síntesis, el formato de salida, la guía de fases, la conversión Universal/ADA → FDI y el catálogo base CDT.
+El prompt del sistema (`lib/llm/prompt.js`) incluye literalmente las 7 reglas de síntesis, el formato de salida, la guía de fases, la referencia del Sistema Universal, la conversión FDI → Universal y el catálogo base CDT.
 
 ---
 
@@ -243,16 +243,16 @@ Esta sección es orientativa y no constituye asesoría legal. Confirma los requi
 
 ## Caso de prueba clínico
 
-`test/fixtures/caso-46.txt` contiene una consulta realista (diálogo doctora–paciente + dictado): caries profunda ocluso-mesial en el **46** con pulpitis reversible, restauración de resina MO **realizada hoy**, y plan futuro (resina oclusal en 47, aleta de mordida ×4, profilaxis con costo dudoso, endodoncia condicional).
+`test/fixtures/caso-30.txt` contiene una consulta realista (diálogo doctora–paciente + dictado, numeración Universal): caries profunda ocluso-mesial en la **30** (primer molar inferior derecho) con pulpitis reversible, restauración de resina MO **realizada hoy**, y plan futuro (resina oclusal en 31, aleta de mordida ×4, profilaxis con costo dudoso, endodoncia condicional).
 
-El JSON esperado está en `test/fixtures/caso-46.expected.json`. Puntos que valida:
+El JSON esperado está en `test/fixtures/caso-30.expected.json`. Puntos que valida:
 
 | Regla | Qué debe ocurrir |
 |---|---|
 | 1. No inventar | Costo de profilaxis dudoso ("60 u 80") → `costo: ""` + advertencia. |
 | 2. S vs O | Síntomas en S; frío, percusión y Rx en O. |
 | 3. Negaciones | "Niega dolor espontáneo y nocturno", "Niega alergias". |
-| 5. FDI | "cuarenta y seis" → `46`; "mesio oclusal" → `MO`. |
+| 5. Universal | "la treinta" → `30`; "mesio oclusal" → `MO`. |
 | 6. Ambigüedad | "Consulta" sin tipo → `cdt: ""` + advertencia; endodoncia condicional fuera del plan + advertencia. |
 | Fases | D2392/D0220 en *Realizado hoy*; D0274 en *Fase 1 · Control*; D2391 en *Fase 2 · Restaurador*; D1110 en *Fase 3 · Mantenimiento*. |
 
@@ -262,23 +262,23 @@ El JSON esperado está en `test/fixtures/caso-46.expected.json`. Puntos que vali
   "fecha": "2026-11-26",
   "edad": "34 años",
   "S": "Dolor en molar inferior derecho al frío, de dos semanas de evolución; cede rápidamente. Niega dolor espontáneo y nocturno. Niega alergias medicamentosas.",
-  "O": "Pieza 46: caries profunda OM. Prueba de frío positiva, cede en menos de 5 s. Percusión negativa, sin movilidad. Encía sin inflamación. Rx periapical 46: radiolucidez próxima a la cámara pulpar sin exposición evidente; sin lesión periapical.",
-  "A": "Pulpitis reversible en 46 secundaria a caries profunda.",
-  "P": "Realizado hoy en 46: anestesia infiltrativa con lidocaína 2 % con epinefrina (1 cartucho), aislamiento absoluto, remoción de caries, protección pulpar indirecta con ionómero de vidrio y restauración con resina compuesta MO. Indicaciones: evitar alimentos muy fríos por 48 h; ibuprofeno 400 mg cada 8 h si hay dolor, máximo 3 días. Control en 6 semanas con prueba de vitalidad del 46; si persiste el dolor o aparece dolor espontáneo, valorar endodoncia. Pendiente: resina oclusal en 47, radiografías de aleta de mordida (4) y profilaxis.",
+  "O": "Pieza 30: caries profunda OM. Prueba de frío positiva, cede en menos de 5 s. Percusión negativa, sin movilidad. Encía sin inflamación. Rx periapical 30: radiolucidez próxima a la cámara pulpar sin exposición evidente; sin lesión periapical.",
+  "A": "Pulpitis reversible en 30 secundaria a caries profunda.",
+  "P": "Realizado hoy en 30: anestesia infiltrativa con lidocaína 2 % con epinefrina (1 cartucho), aislamiento absoluto, remoción de caries, protección pulpar indirecta con ionómero de vidrio y restauración con resina compuesta MO. Indicaciones: evitar alimentos muy fríos por 48 h; ibuprofeno 400 mg cada 8 h si hay dolor, máximo 3 días. Control en 6 semanas con prueba de vitalidad del 30; si persiste el dolor o aparece dolor espontáneo, valorar endodoncia. Pendiente: resina oclusal en 31, radiografías de aleta de mordida (4) y profilaxis.",
   "proxima_cita": "2027-01-08",
   "plan": [
     { "cdt": "", "descripcion": "Consulta / evaluación oral (tipo no especificado)", "pieza": "", "superficie": "", "fase": "Realizado hoy", "costo": 45 },
-    { "cdt": "D0220", "descripcion": "Radiografía periapical, primera imagen", "pieza": "46", "superficie": "", "fase": "Realizado hoy", "costo": 25 },
-    { "cdt": "", "descripcion": "Protección pulpar indirecta con ionómero de vidrio", "pieza": "46", "superficie": "", "fase": "Realizado hoy", "costo": "" },
-    { "cdt": "D2392", "descripcion": "Resina compuesta posterior, 2 superficies", "pieza": "46", "superficie": "MO", "fase": "Realizado hoy", "costo": 120 },
+    { "cdt": "D0220", "descripcion": "Radiografía periapical, primera imagen", "pieza": "30", "superficie": "", "fase": "Realizado hoy", "costo": 25 },
+    { "cdt": "", "descripcion": "Protección pulpar indirecta con ionómero de vidrio", "pieza": "30", "superficie": "", "fase": "Realizado hoy", "costo": "" },
+    { "cdt": "D2392", "descripcion": "Resina compuesta posterior, 2 superficies", "pieza": "30", "superficie": "MO", "fase": "Realizado hoy", "costo": 120 },
     { "cdt": "D0274", "descripcion": "Radiografías de aleta de mordida, 4 imágenes", "pieza": "", "superficie": "", "fase": "Fase 1 · Control", "costo": "" },
-    { "cdt": "D2391", "descripcion": "Resina compuesta posterior, 1 superficie", "pieza": "47", "superficie": "O", "fase": "Fase 2 · Restaurador", "costo": 85 },
+    { "cdt": "D2391", "descripcion": "Resina compuesta posterior, 1 superficie", "pieza": "31", "superficie": "O", "fase": "Fase 2 · Restaurador", "costo": 85 },
     { "cdt": "D1110", "descripcion": "Profilaxis (limpieza) en adulto", "pieza": "", "superficie": "", "fase": "Fase 3 · Mantenimiento", "costo": "" }
   ],
   "advertencias": [
     "Tipo de evaluación de la consulta no especificado (D0140 limitada vs. D0150 integral); se dejó sin código.",
-    "Protección pulpar indirecta realizada en 46 sin código en el catálogo base; asignar código si corresponde.",
-    "Endodoncia del 46 condicionada a la evolución; no se incluyó en el plan.",
+    "Protección pulpar indirecta realizada en 30 sin código en el catálogo base; asignar código si corresponde.",
+    "Endodoncia del 30 condicionada a la evolución; no se incluyó en el plan.",
     "Costo de la profilaxis no confirmado (se mencionaron 60 u 80); se dejó en blanco."
   ]
 }
@@ -292,7 +292,7 @@ Para validarlo contra tu LLM real (con el servidor en marcha y `LLM_API_KEY` con
 npm run validate:case
 ```
 
-El script inicia sesión, envía la transcripción a `/api/synthesize` y verifica 16 hechos clínicos clave (no el texto literal, porque los LLM no son deterministas). También puedes pegar el texto de `caso-46.txt` en el cuadro de transcripción y pulsar **Generar nota SOAP**.
+El script inicia sesión, envía la transcripción a `/api/synthesize` y verifica 17 hechos clínicos clave (no el texto literal, porque los LLM no son deterministas). También puedes pegar el texto de `caso-30.txt` en el cuadro de transcripción y pulsar **Generar nota SOAP**.
 
 ---
 
@@ -303,7 +303,7 @@ npm test
 ```
 
 Ejecuta (sin llamar a proveedores externos):
-- Parseo defensivo del JSON, normalización de fases, FDI, superficies y costos.
+- Parseo defensivo del JSON, normalización de fases, numeración Universal (con conversión desde FDI), superficies y costos.
 - Presencia literal de las 7 reglas en el prompt.
 - Formato de la fila de Google Sheets.
 - Integración del servidor: redirección a login, 401 en la API, 403 por origen ajeno, cierre **4001** del WebSocket sin sesión, respuestas claras cuando faltan claves, rechazo de formatos no admitidos y cierre de sesión.

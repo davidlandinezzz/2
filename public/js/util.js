@@ -133,24 +133,26 @@ export function parseCost(v) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : '';
 }
 
-export function isFdi(n) {
-  const q = Math.floor(n / 10);
-  const u = n % 10;
-  if (q >= 1 && q <= 4) return u >= 1 && u <= 8;
-  if (q >= 5 && q <= 8) return u >= 1 && u <= 5;
-  return false;
+/** Sistema Universal: permanentes 1–32, temporales A–T. */
+export function isUniversal(token) {
+  const t = String(token).trim().toUpperCase();
+  if (/^\d+$/.test(t)) {
+    const n = Number(t);
+    return n >= 1 && n <= 32;
+  }
+  return /^[A-T]$/.test(t);
 }
 
 export function validPieza(s) {
   const t = String(s || '').replace(/^#/, '').trim();
   if (!t) return true;
-  const nums = (t.match(/\d+/g) || []).map(Number);
-  return nums.length > 0 && nums.every(isFdi);
+  const tokens = (t.match(/[A-Za-z]+|\d+/g) || []).filter((x) => !/^y$/i.test(x));
+  return tokens.length > 0 && tokens.every(isUniversal);
 }
 
 export function validSurface(s) {
   const t = String(s || '').toUpperCase().replace(/[\s,;/+-]/g, '');
-  return /^[MDOVBLPI]*$/.test(t);
+  return /^[MDOVBFLPI]*$/.test(t);
 }
 
 let numberFmt = null;

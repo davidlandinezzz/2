@@ -364,7 +364,7 @@ function planRow(item, i) {
   const cdtHint = h('span', { class: 'pf-hint', id: id('cdt-hint') });
   cdt.setAttribute('aria-describedby', id('cdt-hint'));
   const desc = h('input', { id: id('desc'), type: 'text', value: item.descripcion, autocomplete: 'off' });
-  const pieza = h('input', { id: id('pieza'), type: 'text', value: item.pieza, inputmode: 'numeric', autocomplete: 'off' });
+  const pieza = h('input', { id: id('pieza'), type: 'text', value: item.pieza, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', title: 'Sistema Universal: 1–32 permanentes, A–T temporales' });
   const sup = h('input', { id: id('sup'), type: 'text', value: item.superficie, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
   const fase = h(
     'select',
@@ -411,7 +411,9 @@ function planRow(item, i) {
     touch();
   });
   pieza.addEventListener('input', () => {
-    item.pieza = pieza.value.trim();
+    const v = pieza.value.toUpperCase();
+    if (pieza.value !== v) pieza.value = v;
+    item.pieza = v.trim();
     pieza.setAttribute('aria-invalid', String(!validPieza(item.pieza)));
     touch();
   });
@@ -463,7 +465,7 @@ function planRow(item, i) {
     { class: 'plan-row', role: 'group', 'aria-label': `Procedimiento ${n}` },
     h('span', { class: 'plan-index', 'aria-hidden': 'true', text: String(n).padStart(2, '0') }),
     h('div', { class: `pf pf-cdt` }, h('label', { for: id('cdt'), text: 'CDT' }), cdt, cdtHint),
-    field('pieza', 'Pieza FDI', pieza),
+    field('pieza', 'Pieza (Univ.)', pieza),
     field('sup', 'Superficie', sup),
     field('desc', 'Descripción', desc),
     field('fase', 'Fase', fase),
