@@ -264,3 +264,11 @@ test('Sheets en ambos idiomas: una fila en "Notas SOAP" y otra en "SOAP Notes (E
     global.fetch = original;
   }
 });
+
+test('la versión coincide en package.json, la página, el Service Worker y app.js', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const v = JSON.parse(read('package.json')).version;
+  assert.match(read('public/index.html'), new RegExp(`data-build="${v.replace(/\./g, '\\.')}"`));
+  assert.match(read('public/sw.js'), new RegExp(`const VERSION = 'dross-v${v.replace(/\./g, '\\.')}'`));
+  assert.match(read('public/js/app.js'), new RegExp(`const APP_VERSION = '${v.replace(/\./g, '\\.')}'`));
+});

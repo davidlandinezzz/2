@@ -11,6 +11,9 @@ import {
 
 /* ════════════════════════ Constantes y estado ════════════════════════ */
 
+/** Debe coincidir con package.json (lo verifica una prueba). */
+const APP_VERSION = '1.3.1';
+
 const FASES = ['Realizado hoy', 'Urgente', 'Fase 1 · Control', 'Fase 2 · Restaurador', 'Fase 3 · Mantenimiento'];
 const SHEET_HEADERS = ['Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias', 'Imágenes', 'Hallazgos IA (imágenes)'];
 const KEYS = { draft: 'dross.draft.v1', history: 'dross.history.v1', prefs: 'dross.prefs.v1', catalog: 'dross.catalog.v1' };
@@ -1051,6 +1054,7 @@ async function renderPreviewMode({ force = false } = {}) {
   const needsEn = mode === 'en' || mode === 'both';
   if (needsEn && (force || !englishFresh(note))) {
     body.replaceChildren(...buildPreview(note, 'es'));
+    syncPrint(note, 'es');
     setPreviewStatus(note.en && !force ? 'La nota cambió: actualizando la traducción al inglés…' : 'Traduciendo al inglés con IA…', 'info');
     $('#printBtn').disabled = true;
     try {
@@ -1067,6 +1071,7 @@ async function renderPreviewMode({ force = false } = {}) {
   $('#printBtn').disabled = false;
   body.replaceChildren(...reportNodes(note, mode));
   body.scrollTop = 0;
+  syncPrint(note, mode);
   if (needsEn) {
     setPreviewStatus(`Traducción al inglés hecha con IA${note.en ? ` (${fmtDateTime(note.en.fecha)})` : ''}. Revísala antes de usarla en reclamos.`);
     $('#retranslateBtn').hidden = false;
@@ -1085,28 +1090,22 @@ function showPreview(note = state.note) {
 
 /* ── Impresión / PDF ──────────────────────────────────────────── */
 
-/** Copia el reporte a #printRoot (fuera del diálogo) y espera a que carguen las imágenes. */
-async function fillPrint(note, mode) {
-  const root = $('#printRoot');
-  root.replaceChildren(...reportNodes(note, mode));
-  const pics = $$('img', root);
-  await Promise.race([
-    Promise.all(pics.map((img) => (img.complete && img.naturalWidth ? null : new Promise((r) => { img.onload = r; img.onerror = r; })))),
-    new Promise((r) => setTimeout(r, 4000)),
-  ]);
+/**
+ * Mantiene #printRoot (fuera del diálogo) igual a lo que muestra la vista previa,
+ * para que cualquier forma de imprimir (botón, ⌘P, Compartir → Imprimir en
+ * Safari) produzca el reporte completo desde el encabezado.
+ */
+function syncPrint(note, mode) {
+  const usable = (mode === 'en' || mode === 'both') && !englishFresh(note) ? 'es' : mode;
+  $('#printRoot').replaceChildren(...reportNodes(note, usable));
+  $('#printRoot').dataset.mode = usable;
 }
 
-async function printReport() {
+function printReport() {
   const note = state.previewNote || state.note;
-  const mode = state.previewMode || 'es';
-  const btn = $('#printBtn');
-  btn.disabled = true;
-  try {
-    await fillPrint(note, (mode === 'en' || mode === 'both') && !englishFresh(note) ? 'es' : mode);
-    window.print();
-  } finally {
-    btn.disabled = false;
-  }
+  if (!$('#printRoot').childElementCount) syncPrint(note, state.previewMode || 'es');
+  window.scrollTo(0, 0);
+  window.print(); // directo en el toque: Safari puede bloquear print() tras una espera
 }
 
 function bindPreviewLang() {
@@ -1121,9 +1120,7 @@ function bindPreviewLang() {
   $('#retranslateBtn').addEventListener('click', () => renderPreviewMode({ force: true }));
   // Impresión desde el menú del navegador sin pasar por "Imprimir / PDF".
   window.addEventListener('beforeprint', () => {
-    if (!$('#dlgPreview').open || !$('#printRoot').childElementCount) {
-      $('#printRoot').replaceChildren(...reportNodes(state.note, 'es'));
-    }
+    if (!$('#dlgPreview').open || !$('#printRoot').childElementCount) syncPrint(state.note, 'es');
   });
 }
 
@@ -2287,6 +2284,11 @@ async function loadConfig() {
     return;
   }
   const c = state.config;
+  if (c.version && c.version !== APP_VERSION) {
+    // El servidor ya tiene una versión más nueva que el código cargado en este dispositivo.
+    reloadForUpdate(`servidor ${c.version} · app ${APP_VERSION}`);
+    return;
+  }
   const missing = [];
   if (!c.stt.configured) missing.push('transcripción');
   if (!c.llm.configured) missing.push('síntesis IA');
@@ -2295,10 +2297,41 @@ async function loadConfig() {
 
 /* ════════════════════════ Arranque ════════════════════════ */
 
+/** Recarga una sola vez para tomar la versión nueva, sin interrumpir una grabación o subida. */
+function reloadForUpdate(reason) {
+  const guard = 'dross.reload.' + (state.config && state.config.version ? state.config.version : APP_VERSION);
+  try {
+    if (window.sessionStorage.getItem(guard)) return;
+  } catch {
+    return;
+  }
+  const go = async () => {
+    if (state.recording || state.upload || state.synthBusy) {
+      setTimeout(go, 5000);
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(guard, reason || '1');
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg) await reg.update().catch(() => {});
+      if ('caches' in window) for (const k of await caches.keys()) if (k.startsWith('dross-')) await caches.delete(k);
+    } catch {
+      /* se recarga igualmente */
+    }
+    saveDraft.flush();
+    toast('Actualizando DR.OSS a la versión nueva…', { type: 'info' });
+    setTimeout(() => window.location.reload(), 600);
+  };
+  go();
+}
+
 function registerSW() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   });
 }
 

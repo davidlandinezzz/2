@@ -3,10 +3,10 @@
  * - Precarga la interfaz para que abra rápido e instale como PWA.
  * - NUNCA almacena respuestas de /api/* ni datos clínicos; el WebSocket /live
  *   no pasa por el Service Worker.
- * - Navegación: red primero (respeta la sesión y las redirecciones a /login),
- *   con la interfaz en caché como respaldo sin conexión.
+ * - Navegación, JS y CSS: red primero (respeta la sesión y evita mezclar una
+ *   página nueva con código viejo); la caché es solo el respaldo sin conexión.
  */
-const VERSION = 'dross-v1.4.0';
+const VERSION = 'dross-v1.3.1';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 const PUBLIC_ASSETS = [
@@ -23,7 +23,7 @@ const PUBLIC_ASSETS = [
 ];
 
 // Requieren sesión: se guardan solo si el servidor responde 200 sin redirección.
-const APP_ASSETS = ['/', '/js/app.js', '/js/util.js', '/js/dotmatrix.js', '/js/capture.js', '/js/images.js', '/pcm-worklet.js'];
+const APP_ASSETS = ['/', '/js/update.js', '/js/app.js', '/js/util.js', '/js/dotmatrix.js', '/js/capture.js', '/js/images.js', '/pcm-worklet.js'];
 
 function cacheable(res) {
   return res && res.ok && res.status === 200 && !res.redirected && res.type === 'basic';
@@ -89,23 +89,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Recursos estáticos: caché primero y actualización en segundo plano.
+  // Recursos estáticos: RED primero (así JS y CSS siempre coinciden con la página
+  // recién descargada) y caché solo como respaldo sin conexión. Los íconos sí
+  // salen de la caché: no cambian entre versiones.
   event.respondWith(
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (cacheable(res)) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => null);
-      if (cached) {
-        event.waitUntil(network);
-        return cached;
+      if (url.pathname.startsWith('/icons/')) {
+        const hit = await cache.match(req);
+        if (hit) return hit;
       }
-      const res = await network;
-      return res || new Response('', { status: 504 });
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (cacheable(res)) cache.put(req, res.clone());
+        return res;
+      } catch {
+        return (await cache.match(req, { ignoreSearch: true })) || new Response('', { status: 504 });
+      }
     })()
   );
 });
