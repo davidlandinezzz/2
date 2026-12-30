@@ -213,3 +213,54 @@ test('Sheets: sube las imágenes a Drive y pone los enlaces en la fila', async (
     global.fetch = original;
   }
 });
+
+test('inglés: la IA solo traduce textos; códigos, piezas, fases y costos no cambian', () => {
+  const { mergeEnglish } = require('../lib/translate');
+  const tr = {
+    edad: '34 years old',
+    S: 'Cold sensitivity in lower right molar for two weeks. Denies spontaneous and nocturnal pain.',
+    O: 'Tooth 30: deep OM caries.',
+    A: 'Reversible pulpitis of tooth 30.',
+    P: 'Composite MO on 30.',
+    proxima_cita: '2027-01-08',
+    plan: expected.plan.map((it) => ({ descripcion: `EN ${it.descripcion}`, cdt: 'D9999', pieza: '1', costo: 999 })),
+    advertencias: expected.advertencias.map((a) => `EN ${a}`),
+    hallazgos_imagen: ['sobra'],
+  };
+  const en = mergeEnglish(expected, tr);
+  assert.equal(en.paciente, expected.paciente);
+  assert.equal(en.fecha, expected.fecha);
+  assert.match(en.S, /Denies spontaneous/);
+  assert.deepEqual(en.plan.map((p) => [p.cdt, p.pieza, p.superficie, p.fase, p.costo]), expected.plan.map((p) => [p.cdt, p.pieza, p.superficie, p.fase, p.costo]));
+  assert.equal(en.plan.find((p) => p.cdt === 'D2392').descripcion, 'Posterior composite resin, 2 surfaces');
+  assert.equal(en.plan[0].descripcion, 'EN Consulta / evaluación oral (tipo no especificado)');
+  assert.equal(en.advertencias.length, expected.advertencias.length);
+  assert.deepEqual(en.hallazgos_imagen, []);
+  // Si la IA devuelve menos advertencias, se conservan las originales (no se pierde ninguna).
+  assert.deepEqual(mergeEnglish(expected, { advertencias: ['solo una'] }).advertencias, expected.advertencias);
+});
+
+test('Sheets en ambos idiomas: una fila en "Notas SOAP" y otra en "SOAP Notes (EN)"', async () => {
+  const sheets = require('../lib/sheets');
+  const { mergeEnglish } = require('../lib/translate');
+  const sent = [];
+  const original = global.fetch;
+  global.fetch = async (_url, opts) => {
+    sent.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({ ok: true, row: sent.length }), { status: 200 });
+  };
+  try {
+    const en = mergeEnglish(expected, { S: 'Denies pain.', advertencias: expected.advertencias.map((a) => `EN ${a}`) });
+    const out = await sheets.appendNote({ ...expected, id: 'n1' }, [], { en, langs: ['es', 'en'] });
+    assert.deepEqual(out.langs, ['es', 'en']);
+    assert.deepEqual(sent.map((b) => b.sheet), ['es', 'en']);
+    assert.equal(sent[1].headers[0], 'Date');
+    assert.equal(sent[1].row[3], 'Denies pain.');
+    assert.match(sent[1].row[7], /D2392 #30 MO Completed today 120\.00/);
+    assert.match(sent[1].row[7], /D1110 Phase 3 · Maintenance/);
+    assert.match(sent[1].row[7], /^\[no code: /);
+    assert.match(sent[0].row[7], /D2392 #30 MO Realizado hoy 120\.00/);
+  } finally {
+    global.fetch = original;
+  }
+});

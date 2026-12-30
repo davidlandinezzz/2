@@ -21,6 +21,7 @@ const sheets = require('./lib/sheets');
 const { CDT_CATALOG } = require('./lib/cdt-catalog');
 const { normalizeNote, FASES } = require('./lib/normalize');
 const images = require('./lib/images');
+const { mergeEnglish } = require('./lib/translate');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
@@ -299,6 +300,19 @@ app.post('/api/synthesize', requireAuth, multipartPayload, async (req, res) => {
   }
 });
 
+app.post('/api/translate', requireAuth, async (req, res) => {
+  const body = req.body || {};
+  if (!body.nota || typeof body.nota !== 'object') return sendError(res, 400, 'no_note', 'Falta la nota a traducir.');
+  try {
+    const nota = normalizeNote(body.nota, { fechaConsulta: body.nota.fecha, warn: false });
+    const tr = await llm.translate(nota);
+    res.json({ nota: mergeEnglish(nota, tr) });
+  } catch (err) {
+    log.warn('translate_failed', { code: err.code, status: err.status });
+    sendError(res, err.status || 502, err.code || 'llm_error', err.message || 'No se pudo traducir la nota.');
+  }
+});
+
 app.post('/api/sheets', requireAuth, multipartPayload, async (req, res) => {
   const body = req.body || {};
   try {
@@ -319,14 +333,18 @@ app.post('/api/sheets', requireAuth, multipartPayload, async (req, res) => {
         id,
         n: Number(m && m.n) || i + 1,
         tipo: String((m && m.tipo) || 'Imagen').slice(0, 40),
+        tipo_en: String((m && m.tipo_en) || '').slice(0, 40),
         pieza: String((m && m.pieza) || '').slice(0, 20),
         url: typeof (m && m.url) === 'string' ? m.url : '',
         buffer: f ? f.buffer : null,
         mime: f ? f.mime : '',
       };
     });
-    const result = await sheets.appendNote(nota, list);
-    res.json({ ok: true, row: result.row, imagenes: result.imagenes });
+    const langs = (Array.isArray(body.idiomas) ? body.idiomas : ['es']).filter((l) => l === 'es' || l === 'en');
+    const en = body.en && typeof body.en === 'object' ? normalizeNote(body.en, { fechaConsulta: nota.fecha, warn: false }) : null;
+    if (langs.includes('en') && !en) return sendError(res, 400, 'no_translation', 'Falta la versión en inglés de la nota.');
+    const result = await sheets.appendNote(nota, list, { en, langs: langs.length ? langs : ['es'] });
+    res.json({ ok: true, row: result.row, langs: result.langs, imagenes: result.imagenes });
   } catch (err) {
     sendError(res, err.status || 502, err.code || 'sheets_error', err.message || 'No se pudo enviar a Google Sheets.');
   } finally {

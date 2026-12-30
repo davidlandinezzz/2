@@ -107,6 +107,17 @@ export function todayISO() {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
+/** Hash corto (FNV-1a de 32 bits) para saber si un texto cambió. */
+export function hashText(str) {
+  let h = 0x811c9dc5;
+  const s = String(str);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36) + ':' + s.length.toString(36);
+}
+
 export function uid() {
   try {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
@@ -167,9 +178,9 @@ export function formatNumber(n) {
   return numberFmt.format(Number(n) || 0);
 }
 
-export function formatMoney(n, currency = 'USD') {
+export function formatMoney(n, currency = 'USD', lang = 'es') {
   try {
-    return new Intl.NumberFormat('es-419', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' }).format(Number(n) || 0);
+    return new Intl.NumberFormat(lang === 'en' ? 'en-US' : 'es-419', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' }).format(Number(n) || 0);
   } catch {
     return `${currency} ${formatNumber(n)}`;
   }

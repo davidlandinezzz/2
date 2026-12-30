@@ -147,6 +147,10 @@ test('imágenes: multipart válido llega a la IA; archivo que no es imagen → 4
   assert.equal(r2.status, 415);
   assert.equal((await r2.json()).error, 'bad_image');
 
+  const tr = await fetch(`${BASE}/api/translate`, { method: 'POST', headers: { Cookie: cookie, Origin: BASE, 'Content-Type': 'application/json' }, body: JSON.stringify({ nota: { S: 'Niega dolor.' } }) });
+  assert.equal(tr.status, 503);
+  assert.equal((await tr.json()).error, 'llm_not_configured');
+
   const t = await fetch(`${BASE}/api/sheets/test`, { headers: { Cookie: cookie } });
   assert.equal(t.status, 503);
   assert.equal((await t.json()).error, 'sheets_not_configured');

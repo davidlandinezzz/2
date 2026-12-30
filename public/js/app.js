@@ -1,6 +1,6 @@
 import {
   $, $$, h, storage, sessionFlag, todayISO, uid, parseCost, validPieza, validSurface, formatNumber, formatMoney,
-  formatBytes, formatDuration, debounce, api, ApiError, copyText, toast, openDialog, closeDialog, isIOS, isStandalone,
+  formatBytes, formatDuration, debounce, hashText, api, ApiError, copyText, toast, openDialog, closeDialog, isIOS, isStandalone,
 } from './util.js';
 import { renderDots } from './dotmatrix.js';
 import { CaptureSession, MicError, extForMime } from './capture.js';
@@ -27,7 +27,7 @@ const state = {
   catalog: [],
   catalogMap: new Map(),
   catalogDescs: new Set(),
-  prefs: { autoSynth: true, diarize: true, aiImages: true, currency: 'USD', csvSep: ',' },
+  prefs: { autoSynth: true, diarize: true, aiImages: true, currency: 'USD', csvSep: ',', reportLang: 'es', sheetsLang: 'es' },
   capture: null,
   recording: false,
   busyRec: false,
@@ -41,6 +41,9 @@ const state = {
   sheetsTimer: null,
   view: 'capture',
   imageBusy: false,
+  previewNote: null,
+  previewMode: 'es',
+  translating: null, // Promise de la traducción en curso
 };
 
 /* ════════════════════════ Utilidades de nota ════════════════════════ */
@@ -75,6 +78,7 @@ function normalizeLoaded(n) {
   note.advertencias = Array.isArray(note.advertencias) ? note.advertencias.map(String) : [];
   note.hallazgos_imagen = Array.isArray(note.hallazgos_imagen) ? note.hallazgos_imagen.map(String) : [];
   note.imagenes = Array.isArray(note.imagenes) ? note.imagenes.filter((m) => m && m.id).map(imageMeta) : [];
+  note.en = note.en && typeof note.en === 'object' && note.en.nota && note.en.hash ? note.en : null;
   note.consentimiento = { ...base.consentimiento, ...(note.consentimiento || {}) };
   note.sheets = { ...base.sheets, ...(note.sheets || {}) };
   if (note.sheets.estado === 'enviando') note.sheets.estado = 'pendiente';
@@ -828,8 +832,72 @@ async function loadCatalog() {
 
 /* ════════════════════════ Vista previa ════════════════════════ */
 
-function buildPreview(note) {
+/* ════════════════════════ Reporte bilingüe ════════════════════════ */
+
+const PHASE_EN = {
+  'Realizado hoy': 'Completed today',
+  Urgente: 'Urgent',
+  'Fase 1 · Control': 'Phase 1 · Disease control',
+  'Fase 2 · Restaurador': 'Phase 2 · Restorative',
+  'Fase 3 · Mantenimiento': 'Phase 3 · Maintenance',
+};
+
+const REPORT_TEXT = {
+  es: {
+    doc: 'Nota clínica SOAP',
+    patient: 'Paciente', date: 'Fecha', age: 'Edad', next: 'Próxima cita',
+    warn: 'Advertencias para revisión',
+    warnHint: 'Revísalas antes de tomar decisiones clínicas o de facturación.',
+    noWarn: 'Sin advertencias.',
+    S: 'Subjetivo', O: 'Objetivo', A: 'Análisis', P: 'Plan',
+    plan: 'Plan de tratamiento por fase', noPhase: 'Sin fase asignada', noProc: 'Sin procedimientos.',
+    cols: ['CDT', 'Descripción', 'Pieza', 'Sup.', 'Costo'], subtotal: 'Subtotal', total: 'Total general estimado',
+    procs: 'Procedimientos',
+    images: 'Imágenes adjuntas', ai: 'Hallazgos sugeridos por IA en imágenes (no diagnósticos)',
+    disclaimer: 'Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar. Nota generada con asistencia de IA: requiere revisión y firma del odontólogo.',
+    generated: 'Generado',
+  },
+  en: {
+    doc: 'SOAP clinical note',
+    patient: 'Patient', date: 'Date', age: 'Age', next: 'Next visit',
+    warn: 'Warnings for review',
+    warnHint: 'Review them before making clinical or billing decisions.',
+    noWarn: 'No warnings.',
+    S: 'Subjective', O: 'Objective', A: 'Assessment', P: 'Plan',
+    plan: 'Treatment plan by phase', noPhase: 'No phase assigned', noProc: 'No procedures.',
+    cols: ['CDT', 'Description', 'Tooth', 'Surf.', 'Fee'], subtotal: 'Subtotal', total: 'Estimated grand total',
+    procs: 'Procedures',
+    images: 'Attached images', ai: 'AI-suggested image findings (non-diagnostic)',
+    disclaimer: 'CDT codes are suggestions; verify them against the current ADA CDT manual before submitting claims. AI-assisted note: requires review and signature by the treating dentist.',
+    generated: 'Generated',
+    translated: 'English version translated with AI from the Spanish original. Verify it before clinical or billing use.',
+  },
+};
+
+const phaseLabel = (f, lang) => (lang === 'en' ? PHASE_EN[f] || f : f);
+
+/** Huella del contenido traducible: si cambia, la traducción al inglés quedó desactualizada. */
+function englishHash(note) {
+  const c = coreOf(note);
+  delete c.imagenes;
+  return hashText(JSON.stringify(c));
+}
+
+const englishFresh = (note) => Boolean(note.en && note.en.nota && note.en.hash === englishHash(note));
+
+/** Nota en el idioma pedido (en inglés solo si la traducción está al día). */
+function noteInLang(note, lang) {
+  if (lang !== 'en') return note;
+  if (!englishFresh(note)) return null;
+  return { ...note.en.nota, imagenes: note.imagenes };
+}
+
+function buildPreview(source, lang = 'es') {
+  const t = REPORT_TEXT[lang];
+  const note = noteInLang(source, lang);
+  if (!note) return [];
   const cur = state.prefs.currency;
+  const money = (n) => formatMoney(n, cur, lang);
   const row = (label, value) => h('div', { class: 'pv-meta-item' }, h('span', { class: 'pv-k', text: label }), h('span', { class: 'pv-v', text: value || '—' }));
   const section = (letter, title, text) =>
     h('section', { class: 'pv-soap' }, h('h3', {}, h('span', { class: 'soap-letter', text: letter }), title), h('p', { class: 'pv-text', text: text || '—' }));
@@ -839,15 +907,15 @@ function buildPreview(note) {
     h(
       'section',
       { class: 'pv-phase', dataset: { phase: phaseKey(g.fase) } },
-      h('h4', { text: g.fase || 'Sin fase asignada' }),
+      h('h4', { text: g.fase ? phaseLabel(g.fase, lang) : t.noPhase }),
       h(
         'div',
         { class: 'table-wrap' },
         h(
           'table',
           { class: 'pv-table' },
-          h('caption', { class: 'sr-only', text: `Procedimientos: ${g.fase || 'sin fase'}` }),
-          h('thead', {}, h('tr', {}, ['CDT', 'Descripción', 'Pieza', 'Sup.', 'Costo'].map((t) => h('th', { scope: 'col', text: t })))),
+          h('caption', { class: 'sr-only', text: `${t.procs}: ${g.fase ? phaseLabel(g.fase, lang) : t.noPhase}` }),
+          h('thead', {}, h('tr', {}, t.cols.map((c) => h('th', { scope: 'col', text: c })))),
           h(
             'tbody',
             {},
@@ -859,64 +927,204 @@ function buildPreview(note) {
                 h('td', { text: it.descripcion || '—' }),
                 h('td', { class: 'mono', text: it.pieza || '—' }),
                 h('td', { class: 'mono', text: it.superficie || '—' }),
-                h('td', { class: 'num', text: typeof it.costo === 'number' ? formatMoney(it.costo, cur) : '—' })
+                h('td', { class: 'num', text: typeof it.costo === 'number' ? money(it.costo) : '—' })
               )
             )
           ),
-          h('tfoot', {}, h('tr', {}, h('th', { scope: 'row', colspan: '4', text: 'Subtotal' }), h('td', { class: 'num', text: formatMoney(planTotal(g.items), cur) })))
+          h('tfoot', {}, h('tr', {}, h('th', { scope: 'row', colspan: '4', text: t.subtotal }), h('td', { class: 'num', text: money(planTotal(g.items)) })))
         )
       )
     )
   );
 
-  const warnings = note.advertencias.filter((a) => a.trim());
+  const warnings = (note.advertencias || []).filter((a) => a.trim());
   const findings = (note.hallazgos_imagen || []).filter((a) => a.trim());
   const imgs = note.imagenes || [];
   const imageSection = imgs.length
     ? h(
         'section',
         { class: 'pv-images' },
-        h('h3', { text: 'Imágenes adjuntas' }),
+        h('h3', { text: t.images }),
         h(
           'ul',
           { class: 'pv-image-grid' },
           imgs.map((img, i) => {
-            const pic = h('img', { alt: imageCaption(img, i) });
+            const pic = h('img', { alt: imageCaption(img, i, lang) });
             imageUrl(img.id).then((url) => {
               if (url) pic.src = url;
             });
-            return h('li', {}, h('figure', {}, pic, h('figcaption', { text: imageCaption(img, i) })));
+            return h('li', {}, h('figure', {}, pic, h('figcaption', { text: imageCaption(img, i, lang) })));
           })
         )
       )
     : null;
   const aiSection = findings.length
-    ? h(
-        'section',
-        { class: 'pv-ai' },
-        h('h3', { text: 'Hallazgos sugeridos por IA en imágenes (no diagnósticos)' }),
-        h('ul', {}, findings.map((w) => h('li', { text: w })))
-      )
+    ? h('section', { class: 'pv-ai' }, h('h3', { text: t.ai }), h('ul', {}, findings.map((w) => h('li', { text: w }))))
     : null;
+  const warnSection = h(
+    'section',
+    { class: `pv-warn${warnings.length ? '' : ' is-empty'}`, role: 'note' },
+    h('h3', {}, h('span', { class: 'pv-warn-icon', 'aria-hidden': 'true', text: '⚠' }), `${t.warn}${warnings.length ? ` (${warnings.length})` : ''}`),
+    warnings.length ? h('p', { class: 'pv-warn-hint', text: t.warnHint }) : null,
+    warnings.length ? h('ol', {}, warnings.map((w) => h('li', { text: w }))) : h('p', { class: 'pv-warn-hint', text: t.noWarn })
+  );
+
   return [
-    h('div', { class: 'pv-meta' }, row('Paciente', note.paciente), row('Fecha', note.fecha), row('Edad', note.edad), row('Próxima cita', note.proxima_cita)),
-    warnings.length ? h('section', { class: 'pv-warn' }, h('h3', { text: 'Advertencias para revisión' }), h('ul', {}, warnings.map((w) => h('li', { text: w })))) : null,
-    section('S', 'Subjetivo', note.S),
-    section('O', 'Objetivo', note.O),
-    section('A', 'Análisis', note.A),
-    section('P', 'Plan', note.P),
+    h(
+      'header',
+      { class: 'pv-doc-head', lang },
+      h('p', { class: 'pv-doc-brand', text: 'DR.OSS SOAP notes' }),
+      h('h2', { class: 'pv-doc-title', text: t.doc }),
+      h('p', { class: 'pv-doc-sub', text: `${note.paciente || '—'} · ${note.fecha || '—'} · ${t.generated} ${new Date().toLocaleString(lang === 'en' ? 'en-US' : 'es-419', { dateStyle: 'medium', timeStyle: 'short' })}` })
+    ),
+    h('div', { class: 'pv-meta', lang }, row(t.patient, note.paciente), row(t.date, note.fecha), row(t.age, note.edad), row(t.next, note.proxima_cita)),
+    lang === 'en' ? h('p', { class: 'pv-translated', text: t.translated }) : null,
+    warnSection,
+    section('S', t.S, note.S),
+    section('O', t.O, note.O),
+    section('A', t.A, note.A),
+    section('P', t.P, note.P),
     aiSection,
     imageSection,
-    h('section', { class: 'pv-plan' }, h('h3', { text: 'Plan de tratamiento por fase' }), tables.length ? tables : h('p', { class: 'hint', text: 'Sin procedimientos.' })),
-    h('div', { class: 'pv-total' }, h('span', { text: 'Total general estimado' }), h('strong', { text: formatMoney(planTotal(note.plan), cur) })),
-    h('p', { class: 'pv-disclaimer', text: 'Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar. Nota generada con asistencia de IA: requiere revisión y firma del odontólogo.' }),
-  ];
+    h('section', { class: 'pv-plan' }, h('h3', { text: t.plan }), tables.length ? tables : h('p', { class: 'hint', text: t.noProc })),
+    h('div', { class: 'pv-total' }, h('span', { text: t.total }), h('strong', { text: money(planTotal(note.plan)) })),
+    h('p', { class: 'pv-disclaimer', text: t.disclaimer }),
+  ].filter(Boolean);
+}
+
+/** Contenido del reporte para "es", "en" o "both" (español, salto de página e inglés). */
+function reportNodes(note, mode) {
+  if (mode === 'both') {
+    const en = buildPreview(note, 'en');
+    return [
+      h('div', { class: 'pv-lang-block', lang: 'es' }, buildPreview(note, 'es')),
+      en.length ? h('div', { class: 'pv-lang-block pv-page-break', lang: 'en' }, en) : null,
+    ].filter(Boolean);
+  }
+  return buildPreview(note, mode);
+}
+
+function setEnglish(id, en) {
+  if (state.note && state.note.id === id) {
+    state.note.en = en;
+    saveDraft();
+  }
+  const list = getHistory();
+  const item = list.find((n) => n.id === id);
+  if (item) {
+    item.en = en;
+    setHistory(list);
+  }
+}
+
+/** Traduce la nota al inglés (o reutiliza la traducción vigente). */
+async function ensureEnglish(note, { force = false } = {}) {
+  if (!force && englishFresh(note)) return note.en.nota;
+  if (state.translating && state.translating.id === note.id) return state.translating.promise;
+  const hash = englishHash(note);
+  const promise = api('/api/translate', { method: 'POST', body: { nota: noteForServer(note) }, retries: 1 })
+    .then(({ nota }) => {
+      const en = { hash, nota, fecha: new Date().toISOString() };
+      note.en = en;
+      setEnglish(note.id, en);
+      return nota;
+    })
+    .finally(() => {
+      if (state.translating && state.translating.promise === promise) state.translating = null;
+    });
+  state.translating = { id: note.id, promise };
+  return promise;
+}
+
+function setPreviewStatus(text, tone = '') {
+  const el = $('#previewLangStatus');
+  el.textContent = text || '';
+  el.dataset.tone = tone;
+}
+
+async function renderPreviewMode({ force = false } = {}) {
+  const note = state.previewNote;
+  const mode = state.previewMode;
+  for (const b of $$('.seg-btn')) b.setAttribute('aria-pressed', String(b.dataset.lang === mode));
+  $('#retranslateBtn').hidden = true;
+  const body = $('#previewBody');
+  const needsEn = mode === 'en' || mode === 'both';
+  if (needsEn && (force || !englishFresh(note))) {
+    body.replaceChildren(...buildPreview(note, 'es'));
+    setPreviewStatus(note.en && !force ? 'La nota cambió: actualizando la traducción al inglés…' : 'Traduciendo al inglés con IA…', 'info');
+    $('#printBtn').disabled = true;
+    try {
+      await ensureEnglish(note, { force });
+    } catch (err) {
+      if (state.previewNote !== note || state.previewMode !== mode) return;
+      setPreviewStatus(`No se pudo traducir: ${err.message}`, 'error');
+      $('#retranslateBtn').hidden = false;
+      $('#printBtn').disabled = false;
+      return;
+    }
+    if (state.previewNote !== note || state.previewMode !== mode) return;
+  }
+  $('#printBtn').disabled = false;
+  body.replaceChildren(...reportNodes(note, mode));
+  body.scrollTop = 0;
+  if (needsEn) {
+    setPreviewStatus(`Traducción al inglés hecha con IA${note.en ? ` (${fmtDateTime(note.en.fecha)})` : ''}. Revísala antes de usarla en reclamos.`);
+    $('#retranslateBtn').hidden = false;
+  } else {
+    setPreviewStatus('');
+  }
 }
 
 function showPreview(note = state.note) {
-  $('#previewBody').replaceChildren(...buildPreview(note).filter(Boolean));
+  state.previewNote = note;
+  state.previewMode = ['es', 'en', 'both'].includes(state.prefs.reportLang) ? state.prefs.reportLang : 'es';
   $('#previewSave').hidden = note !== state.note;
   openDialog($('#dlgPreview'));
+  renderPreviewMode();
+}
+
+/* ── Impresión / PDF ──────────────────────────────────────────── */
+
+/** Copia el reporte a #printRoot (fuera del diálogo) y espera a que carguen las imágenes. */
+async function fillPrint(note, mode) {
+  const root = $('#printRoot');
+  root.replaceChildren(...reportNodes(note, mode));
+  const pics = $$('img', root);
+  await Promise.race([
+    Promise.all(pics.map((img) => (img.complete && img.naturalWidth ? null : new Promise((r) => { img.onload = r; img.onerror = r; })))),
+    new Promise((r) => setTimeout(r, 4000)),
+  ]);
+}
+
+async function printReport() {
+  const note = state.previewNote || state.note;
+  const mode = state.previewMode || 'es';
+  const btn = $('#printBtn');
+  btn.disabled = true;
+  try {
+    await fillPrint(note, (mode === 'en' || mode === 'both') && !englishFresh(note) ? 'es' : mode);
+    window.print();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindPreviewLang() {
+  for (const b of $$('.seg-btn')) {
+    b.addEventListener('click', () => {
+      state.previewMode = b.dataset.lang;
+      state.prefs.reportLang = b.dataset.lang;
+      savePrefs();
+      renderPreviewMode();
+    });
+  }
+  $('#retranslateBtn').addEventListener('click', () => renderPreviewMode({ force: true }));
+  // Impresión desde el menú del navegador sin pasar por "Imprimir / PDF".
+  window.addEventListener('beforeprint', () => {
+    if (!$('#dlgPreview').open || !$('#printRoot').childElementCount) {
+      $('#printRoot').replaceChildren(...reportNodes(state.note, 'es'));
+    }
+  });
 }
 
 /* ════════════════════════ Guardar / Google Sheets ════════════════════════ */
@@ -997,12 +1205,15 @@ async function sendToSheets(id, { confirmResend = true, silent = false } = {}) {
   note = findNote(id);
   setSheetsState(id, { estado: 'enviando' });
   try {
-    const res = await api('/api/sheets', { method: 'POST', body: await sheetsBody(note) });
+    const mode = ['es', 'en', 'both'].includes(state.prefs.sheetsLang) ? state.prefs.sheetsLang : 'es';
+    const idiomas = mode === 'both' ? ['es', 'en'] : [mode];
+    const en = idiomas.includes('en') ? await ensureEnglish(note) : null;
+    const res = await api('/api/sheets', { method: 'POST', body: await sheetsBody(note, { en, idiomas }) });
     if (res && Array.isArray(res.imagenes)) setImageLinks(id, res.imagenes);
     setSheetsState(id, { estado: 'enviado', fecha: new Date().toISOString(), error: '', intentos: 0 });
     if (!silent) toast('Enviado a Google Sheets.', { type: 'ok' });
   } catch (err) {
-    const permanent = ['sheets_not_configured', 'sheets_unauthorized', 'sheets_script_config', 'sheets_bad_request', 'sheets_bad_response', 'sheets_script_outdated', 'sheets_drive_denied', 'sheets_bad_url', 'no_note', 'bad_image', 'image_too_large', 'images_too_large', 'too_many_images'];
+    const permanent = ['sheets_not_configured', 'sheets_unauthorized', 'sheets_script_config', 'sheets_bad_request', 'sheets_bad_response', 'sheets_script_outdated', 'sheets_drive_denied', 'sheets_bad_url', 'no_note', 'no_translation', 'llm_not_configured', 'llm_auth', 'bad_image', 'image_too_large', 'images_too_large', 'too_many_images'];
     if (err.status === 401) {
       setSheetsState(id, { estado: 'pendiente', error: err.message });
       return;
@@ -1023,24 +1234,25 @@ async function sendToSheets(id, { confirmResend = true, silent = false } = {}) {
 }
 
 /** JSON si no hay imágenes nuevas; multipart con las imágenes guardadas si las hay. */
-async function sheetsBody(note) {
+async function sheetsBody(note, { en = null, idiomas = ['es'] } = {}) {
   const nota = { ...noteForServer(note), id: note.id };
   const imagenes = (note.imagenes || []).map((img, i) => ({
     id: img.id,
     n: i + 1,
     tipo: typeLabel(img.tipo),
+    tipo_en: typeLabel(img.tipo, 'en'),
     pieza: img.pieza,
     url: img.drive && img.drive.url ? img.drive.url : '',
   }));
   const pending = imagenes.filter((m) => !m.url);
-  if (!pending.length) return { nota, imagenes };
+  if (!pending.length) return { nota, imagenes, en, idiomas };
   const form = new FormData();
   for (const m of pending) {
     const rec = await getImage(m.id);
     if (rec && rec.blob) form.append('imagen', rec.blob, `${m.id}.jpg`);
     else m.missing = true;
   }
-  form.append('payload', JSON.stringify({ nota, imagenes }));
+  form.append('payload', JSON.stringify({ nota, imagenes, en, idiomas }));
   return form;
 }
 
@@ -1869,7 +2081,7 @@ function bindDialogs() {
     $('#privacyOk').disabled = false;
     openDialog($('#dlgPrivacy'));
   });
-  $('#printBtn').addEventListener('click', () => window.print());
+  $('#printBtn').addEventListener('click', printReport);
   $('#previewSave').addEventListener('click', async () => {
     closeDialog($('#dlgPreview'));
     await saveNote();
@@ -1951,6 +2163,7 @@ function bindMenu() {
     renderServices();
     $('#prefCurrency').value = state.prefs.currency;
     $('#prefCsvSep').value = state.prefs.csvSep;
+    $('#prefSheetsLang').value = ['es', 'en', 'both'].includes(state.prefs.sheetsLang) ? state.prefs.sheetsLang : 'es';
     renderInstallBox();
     openDialog($('#dlgMenu'));
   });
@@ -1959,6 +2172,10 @@ function bindMenu() {
     savePrefs();
     renderPlan();
     updateMetrics();
+  });
+  $('#prefSheetsLang').addEventListener('change', (e) => {
+    state.prefs.sheetsLang = e.target.value;
+    savePrefs();
   });
   $('#prefCsvSep').addEventListener('change', (e) => {
     state.prefs.csvSep = e.target.value;
@@ -2144,6 +2361,7 @@ function init() {
   bindImages();
   bindCaptureControls();
   bindDialogs();
+  bindPreviewLang();
   bindMenu();
   bindInstall();
 

@@ -2111,25 +2111,30 @@ body.has-actionbar .toasts {
     color: #000;
     padding: 0;
   }
-  body > *:not(#dlgPreview) {
+  /* Solo se imprime #printRoot: una copia del reporte fuera del diálogo, para que
+     la página empiece por el encabezado y las advertencias (antes se cortaban). */
+  body > *:not(#printRoot) {
     display: none !important;
   }
-  #dlgPreview {
-    position: static;
-    display: block;
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  #printRoot > :last-child {
+    margin-bottom: 0;
+  }
+  /* Flujo de bloques (no grid): Chromium/Safari fragmentan mal el grid entre
+     páginas y montan secciones o dejan páginas en blanco. */
+  #printRoot {
+    display: block !important;
     width: 100%;
-    max-height: none;
-    border: 0;
-    box-shadow: none;
+    padding: 0;
     background: #fff;
     color: #000;
-  }
-  #dlgPreview .dialog-foot,
-  #dlgPreview .icon-btn {
-    display: none !important;
-  }
-  .dialog-body {
-    overflow: visible;
   }
   .pv-text,
   .pv-v,
@@ -2515,5 +2520,233 @@ body.has-actionbar .toasts {
   .pv-ai,
   .pv-ai li {
     color: #000 !important;
+  }
+}
+
+/* ══════════════════════ Reporte bilingüe e impresión ══════════════════════ */
+.print-root {
+  display: none;
+}
+
+.preview-lang {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 0 22px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-lang .hint {
+  margin: 0;
+  flex: 1 1 220px;
+  font-size: 0.8rem;
+}
+
+.preview-lang .hint[data-tone='error'] {
+  color: var(--error);
+}
+
+.preview-lang .hint[data-tone='info'] {
+  color: var(--info);
+}
+
+.seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line-strong);
+}
+
+.seg-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 0.85rem/1 var(--font);
+  cursor: pointer;
+}
+
+.seg-btn[aria-pressed='true'] {
+  background: #fff;
+  color: #0a0a12;
+}
+
+.seg-btn:focus-visible {
+  outline: 3px solid var(--lime);
+  outline-offset: 2px;
+}
+
+.pv-doc-head {
+  display: none;
+}
+
+.pv-translated {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  color: var(--info);
+  background: rgba(159, 178, 255, 0.08);
+  border: 1px solid rgba(159, 178, 255, 0.3);
+}
+
+.pv-warn h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pv-warn-hint {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.pv-warn ol {
+  margin: 8px 0 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 4px;
+}
+
+.pv-warn.is-empty {
+  opacity: 0.75;
+}
+
+.pv-lang-block {
+  display: grid;
+  gap: 16px;
+}
+
+.pv-lang-block + .pv-lang-block {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 2px dashed var(--line-strong);
+}
+
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+  .pv-doc-head {
+    display: block;
+    border-bottom: 2px solid #000;
+    padding-bottom: 8px;
+  }
+  .pv-doc-brand {
+    margin: 0;
+    font: 700 9pt/1.2 var(--font);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #444 !important;
+  }
+  .pv-doc-title {
+    margin: 2px 0;
+    font-size: 16pt;
+    color: #000 !important;
+  }
+  .pv-doc-sub {
+    margin: 0;
+    font-size: 9pt;
+    color: #333 !important;
+  }
+  /* Advertencias: siempre visibles y destacadas en el PDF. */
+  .pv-warn {
+    border: 2px solid #000 !important;
+    border-left-width: 8px !important;
+    border-radius: 6px;
+    padding: 10px 14px;
+    background: #fff !important;
+    break-inside: avoid;
+  }
+  .pv-warn h3,
+  .pv-warn-icon,
+  .pv-warn li,
+  .pv-warn-hint {
+    color: #000 !important;
+  }
+  .pv-warn h3 {
+    font-size: 12pt;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .pv-warn li {
+    font-size: 10.5pt;
+    line-height: 1.4;
+  }
+  .pv-translated {
+    color: #000 !important;
+    background: #fff !important;
+    border: 1px dashed #000 !important;
+  }
+  #printRoot .pv-lang-block {
+    display: block;
+  }
+  #printRoot > *,
+  #printRoot .pv-lang-block > * {
+    margin: 0 0 12px;
+  }
+  #printRoot .pv-phase {
+    margin-bottom: 10px;
+  }
+  .pv-page-break {
+    break-before: page;
+    border-top: 0 !important;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+  }
+  .pv-soap,
+  .pv-phase,
+  .pv-total {
+    break-inside: avoid;
+  }
+  .pv-meta-item .pv-k,
+  .pv-soap h3,
+  .pv-plan h3,
+  .pv-phase h4,
+  .pv-images h3,
+  .pv-ai h3,
+  .pv-disclaimer,
+  .pv-table th,
+  .pv-table td {
+    color: #000 !important;
+  }
+}
+
+/* La vista previa nunca debe ensancharse más que la pantalla (las tablas hacen scroll dentro de su caja). */
+.preview,
+.pv-lang-block {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.preview > *,
+.pv-lang-block > * {
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .preview-lang {
+    padding: 0 14px 10px;
+    gap: 6px 10px;
+  }
+  .preview-lang .hint {
+    flex-basis: 100%;
+    order: 3;
+    font-size: 0.72rem;
+  }
+  .seg-btn {
+    padding: 6px 11px;
+    min-height: 34px;
+  }
+  #dlgPreview .dialog-foot {
+    flex-wrap: nowrap;
+    padding-top: 10px;
+  }
+  #dlgPreview .dialog-foot .btn {
+    flex: 1 1 0;
   }
 }

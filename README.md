@@ -57,7 +57,18 @@ El plan gratuito de Render se apaga tras 15 minutos sin uso y tarda cerca de un 
 **Nota SOAP y plan CDT**
 - Campos editables: paciente, fecha, edad, S, O, A, P, próxima cita y **advertencias** resaltadas.
 - Plan editable por filas: código CDT (autocompleta la descripción con el catálogo base), pieza en **Sistema Universal** (1–32 permanentes, A–T temporales), superficie, fase, costo. Validación visual de pieza y superficies (M, D, O, I, B/F, L/P). Total y subtotales por fase.
-- **Vista previa** con la nota completa y el plan agrupado por fase en tablas con subtotales y total general; imprimible / PDF.
+- **Vista previa** con la nota completa y el plan agrupado por fase en tablas con subtotales y total general; imprimible / PDF. Las **advertencias para revisión** salen siempre al inicio del PDF, en un recuadro destacado y numeradas.
+
+**Imágenes clínicas**
+- Tarjeta **Imágenes clínicas** en Captura: **Tomar foto** (cámara) o **Elegir imágenes** (JPG/PNG; las fotos HEIC del iPhone se convierten solas). Hasta 10 por nota, con **tipo** (Rx periapical, aleta, panorámica, oclusal, corte de CBCT, foto intra/extraoral, captura del escáner) y **pieza** en Universal.
+- Se comprimen en el dispositivo (JPEG, lado mayor ≤ 2560 px) y se guardan en IndexedDB con la nota; miniaturas, visor a pantalla completa, vista previa e impresión. Las imágenes que ya no pertenecen a ninguna nota se borran solas.
+- **Usar las imágenes al generar la nota** (activado por defecto): se envía a la IA una copia liviana (≤ 1568 px). Reglas: S, O, A, P y el plan salen **solo del dictado**; lo que la IA ve va a **Hallazgos sugeridos por IA en imágenes (no diagnósticos)** y, si contradice el dictado, a advertencias. Nunca agrega procedimientos al plan.
+- Archivos DICOM y modelos 3D del escáner (STL/PLY/OBJ) no se admiten todavía: exporta JPG/PNG o una captura de pantalla.
+
+**Reporte en español e inglés**
+- En la vista previa: **Español · English · Ambos**. La versión en inglés la traduce la IA desde la nota revisada (terminología dental de EE. UU.); los códigos CDT, piezas, superficies, costos y fechas se copian sin cambios, y los procedimientos del catálogo base usan su descripción en inglés para reclamos. Las fases salen como *Completed today*, *Urgent*, *Phase 1 · Disease control*, *Phase 2 · Restorative*, *Phase 3 · Maintenance*.
+- La traducción se guarda con la nota y se rehace sola si la nota cambia (o con **Actualizar traducción**). **Ambos** imprime el español y, en página nueva, el inglés.
+- **Ajustes → Idioma en Google Sheets**: español, inglés o ambos (una fila en cada pestaña).
 
 **Guardado**
 - Nada se envía a Google Sheets hasta pulsar **Guardar** o **Enviar a Google Sheets**.
@@ -177,21 +188,45 @@ Nota: la app instalada tiene su propio almacenamiento, separado de Safari (hay q
 
 ## Google Sheets con Apps Script
 
-1. Crea una hoja de cálculo en Google Sheets.
-2. **Extensiones → Apps Script**. Borra el contenido de `Code.gs` y pega todo `apps-script.gs`. Guarda.
-3. **Configuración del proyecto (⚙) → Propiedades de la secuencia de comandos → Añadir propiedad**:
-   - `SHEETS_TOKEN` = el mismo valor que `SHEETS_TOKEN` en `.env`.
-   - (Opcional) `SHEET_NAME` = nombre de la pestaña (por defecto `Notas SOAP`).
-4. **Implementar → Nueva implementación → Seleccionar tipo: Aplicación web**.
-   - *Ejecutar como*: **Yo**. *Quién tiene acceso*: **Cualquier persona**.
-   - Autoriza los permisos. Copia la URL que termina en `/exec`.
-5. Pega esa URL en `GOOGLE_SCRIPT_URL` del `.env` y reinicia el servidor.
-6. Prueba: guarda una nota en la app. La primera fila crea y formatea los encabezados.
+Toma unos 10 minutos y se hace una sola vez. Todo queda en **tu** cuenta de Google: la hoja de cálculo y una carpeta privada de Drive para las imágenes.
 
-Columnas: `Fecha`, `Paciente`, `Edad`, `S`, `O`, `A`, `P`, `Plan CDT`, `Total`, `Próxima cita`, `Advertencias`.
-Formato de `Plan CDT`: `código #pieza superficie fase costo; …` — por ejemplo `D2392 #30 MO Realizado hoy 120.00; D2391 #31 O Fase 2 · Restaurador 85.00`. Las filas sin código aparecen como `[sin código: descripción]`.
+**1. Copia el token desde Render**
+- Render → tu servicio **dross-soap-notes** → **Environment** → `SHEETS_TOKEN` → pulsa el ojo y copia el valor (Render lo generó al desplegar). Guárdalo en Notas un momento.
 
-La URL del script es pública, pero sin el token correcto no se escribe nada. El script neutraliza textos que empiecen con `=`, `+`, `-` o `@` para evitar inyección de fórmulas. Si actualizas el código del script, crea una **nueva versión** de la implementación (Implementar → Gestionar implementaciones → editar → Nueva versión) para conservar la misma URL.
+**2. Crea la hoja y pega el script**
+1. Entra a [sheets.new](https://sheets.new) con la cuenta de Google de la clínica y ponle nombre, p. ej. *DR.OSS – Notas clínicas*.
+2. Menú **Extensiones → Apps Script**. Se abre el editor en otra pestaña.
+3. Borra todo lo que hay en `Code.gs`, pega el contenido completo de [`apps-script.gs`](apps-script.gs) y guarda (💾 o Ctrl/⌘ + S).
+
+**3. Guarda el token en el script**
+- En el editor, a la izquierda: **⚙ Configuración del proyecto** → baja hasta **Propiedades de la secuencia de comandos** → **Añadir propiedad de secuencia de comandos**:
+  - Propiedad: `SHEETS_TOKEN` · Valor: el que copiaste de Render → **Guardar propiedades**.
+- Opcionales: `SHEET_NAME` (pestaña en español, por defecto `Notas SOAP`), `SHEET_NAME_EN` (por defecto `SOAP Notes (EN)`), `DRIVE_FOLDER_ID` (carpeta de Drive existente; si no, se crea **DR.OSS SOAP notes · Imágenes** en Mi unidad).
+
+**4. Autoriza los permisos**
+1. Vuelve a **Editor** (`< >`). Arriba, en el selector de funciones, elige **autorizar** y pulsa **▶ Ejecutar**.
+2. Google pide permisos: **Revisar permisos** → elige tu cuenta → si aparece "Google no verificó esta app", pulsa **Configuración avanzada → Ir a … (no seguro)** (es tu propio script) → **Permitir**. Pide acceso a Hojas de cálculo y a Drive (para guardar las imágenes).
+3. En el registro debe salir "Listo. Pestañas: … · Carpeta de imágenes: …". Ya existen las dos pestañas con encabezados.
+
+**5. Publica el script como aplicación web**
+1. **Implementar → Nueva implementación** → ⚙ junto a "Seleccionar tipo" → **Aplicación web**.
+2. *Descripción*: `DR.OSS` · *Ejecutar como*: **Yo** · *Quién tiene acceso*: **Cualquier persona** → **Implementar**.
+3. Copia la **URL de la aplicación web** (termina en `/exec`).
+
+**6. Conecta Render**
+1. Render → **Environment** → **Add Environment Variable** → Key `GOOGLE_SCRIPT_URL`, Value: la URL `/exec` → **Save Changes**. Render reinicia el servicio solo (1–2 min).
+2. En la app: **☰ Ajustes → Probar Google Sheets**. Debe mostrar ✔ con el nombre de la hoja y la carpeta de Drive.
+3. Elige **Idioma en Google Sheets** (español, inglés o ambos) y guarda una nota de prueba con datos ficticios.
+
+**Qué se escribe**
+- Una fila por nota en `Notas SOAP` (y/o `SOAP Notes (EN)`): `Fecha`, `Paciente`, `Edad`, `S`, `O`, `A`, `P`, `Plan CDT`, `Total`, `Próxima cita`, `Advertencias`, `Imágenes`, `Hallazgos IA (imágenes)`.
+- `Plan CDT`: `código #pieza superficie fase costo; …`, p. ej. `D2392 #30 MO Realizado hoy 120.00; D2391 #31 O Fase 2 · Restaurador 85.00` (en inglés: `D2392 #30 MO Completed today 120.00`). Sin código: `[sin código: descripción]`.
+- `Imágenes`: una línea por imagen con enlace clicable a Drive (`Imagen 1 · Rx periapical · pieza 30: https://drive.google.com/…`). Las imágenes se guardan en una subcarpeta por nota (`fecha · paciente · id`), **privadas** (no se comparten); si un envío se reintenta, no se duplican.
+
+**Seguridad y mantenimiento**
+- La URL del script es pública, pero sin el token correcto no lee ni escribe nada. El script neutraliza textos que empiecen con `=`, `+`, `-` o `@` (inyección de fórmulas).
+- Si actualizas `apps-script.gs`: pégalo, guarda y ve a **Implementar → Gestionar implementaciones → ✎ → Versión: Nueva versión → Implementar** (así conservas la misma URL). Si cambias el token, cámbialo en ambos lados.
+- Si "Probar Google Sheets" dice que el script es una versión anterior, repite el paso 2 y crea una nueva versión.
 
 ---
 
@@ -226,7 +261,9 @@ DR.OSS SOAP notes procesa **información de salud identificable**. La app incluy
 
 - Un **aviso de privacidad** al iniciar cada sesión del navegador, que debe aceptarse.
 - Una casilla de **consentimiento informado del paciente** obligatoria en cada nota para grabar o subir audio; se registra con fecha en la nota local.
-- El aviso explícito de que el audio y el texto se envían **cifrados (HTTPS/TLS)** a proveedores externos de transcripción e IA.
+- El aviso explícito de que el audio, el texto y las **imágenes clínicas** se envían **cifrados (HTTPS/TLS)** a proveedores externos de transcripción e IA.
+- Las imágenes se guardan en el dispositivo (IndexedDB) y, al enviar a Sheets, en una carpeta **privada** de tu Google Drive; el servidor las procesa solo en memoria. Las radiografías y fotos también son información de salud: aplican los mismos acuerdos (Google Workspace con BAA para Drive en EE. UU.). Las imágenes no deben mostrar el rostro del paciente salvo que sea clínicamente necesario.
+- La traducción al inglés envía el texto de la nota al proveedor de IA configurado, igual que la síntesis.
 
 Antes de usarla con pacientes reales, la clínica debe:
 
@@ -324,8 +361,11 @@ Todas las rutas (salvo `login`, `logout` y `session`) requieren sesión.
 | `GET` | `/api/config` | Estado de los servicios (sin claves). |
 | `GET` | `/api/catalog` | Catálogo base CDT. |
 | `POST` | `/api/transcribe` | `multipart/form-data` con `audio` (≤ 200 MB) y `diarize` (`1`/`0`) → `{ text, duration }`. 422 `no_speech` si no hay voz. |
-| `POST` | `/api/synthesize` | `{ transcripcion, fecha_consulta }` → `{ nota }`. |
-| `POST` | `/api/sheets` | `{ nota }` → agrega la fila (reintenta hasta 3 veces). 503 si Sheets no está configurado. |
+| `POST` | `/api/synthesize` | `{ transcripcion, fecha_consulta }` → `{ nota }`. Con imágenes: `multipart/form-data` con `payload` (el mismo JSON + `imagenes: [{tipo, pieza}]`) y hasta 10 archivos `imagen` (JPG/PNG/WebP, ≤ 8 MB c/u, ≤ 13 MB en total). |
+| `POST` | `/api/translate` | `{ nota }` → `{ nota }` en inglés (solo textos; códigos, piezas, fases y costos sin cambios). |
+| `POST` | `/api/sheets` | `{ nota, imagenes, idiomas: ["es","en"], en }` (o multipart con `payload` + archivos `imagen` llamados `<id>.jpg`) → sube imágenes a Drive y agrega la(s) fila(s); devuelve `{ row, imagenes: [{id, url}] }`. 503 si Sheets no está configurado. |
+| `GET` | `/api/sheets/test` | Comprueba token, hoja y carpeta de Drive sin escribir datos. |
+| `GET` | `/api/diagnostico` | Prueba de la IA con una consulta ficticia. |
 | `WS` | `/live?mode=container\|pcm&diarize=1` | Audio binario → `{type:'ready'}`, `{type:'transcript', text, is_final, speaker}`, `{type:'closed'}`. Enviar `{type:'close'}` para finalizar. |
 
 Códigos de cierre del WebSocket: `4001` no autorizado · `4002` STT sin configurar · `4003` origen no permitido · `4004` proveedor sin streaming · `4010` clave rechazada · `4415` formato no decodificable (el cliente cambia a PCM) · `4502` proveedor desconectado (el cliente reconecta).
@@ -346,5 +386,8 @@ Códigos de cierre del WebSocket: `4001` no autorizado · `4002` STT sin configu
 | "Límite de uso del proveedor de IA alcanzado" | Plan gratuito de Gemini: límite por minuto o por día. Espera o activa la facturación en Google AI Studio. |
 | "No se detectó voz en el archivo" | El audio está en silencio, muy bajo o en otro idioma. |
 | Sheets: "El Apps Script no devolvió JSON" | La implementación no tiene acceso "Cualquier persona" o la URL no es la de `/exec`. |
+| Sheets: "no tiene permiso para Google Drive" | En el editor del Apps Script ejecuta la función **autorizar** y acepta los permisos; luego crea una nueva versión de la implementación. |
+| Una imagen del iPhone o de Windows "no se pudo abrir" | Formato HEIC en Windows o DICOM: expórtala como JPG/PNG (o usa **Tomar foto** en el iPhone). |
+| La traducción al inglés no aparece | Requiere `LLM_API_KEY`. En la vista previa pulsa **Actualizar traducción**; si falla, el mensaje indica la causa. |
 | Sheets: "El token no coincide" | `SHEETS_TOKEN` del `.env` y la propiedad del script deben ser idénticos. |
 | El historial desapareció | Se borraron los datos del navegador o se usa otro navegador/la app instalada (almacenamientos distintos). Exporta CSV periódicamente o usa Google Sheets como respaldo. |

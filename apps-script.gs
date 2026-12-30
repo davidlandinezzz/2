@@ -1,10 +1,11 @@
 /**
- * DR.OSS SOAP notes → Google Sheets + Google Drive  (versión 2)
+ * DR.OSS SOAP notes → Google Sheets + Google Drive  (versión 3)
  * ─────────────────────────────────────────────────────────────
  * Recibe del servidor de DR.OSS:
  *   action "ping"   → comprueba token, hoja y carpeta de Drive (no escribe nada)
  *   action "image"  → guarda una imagen clínica en Drive y devuelve su enlace
- *   action "append" → agrega la nota como una fila de la hoja
+ *   action "append" → agrega la nota como una fila: pestaña "Notas SOAP" (español)
+ *                     o "SOAP Notes (EN)" (inglés), según el idioma elegido en la app
  *
  * Instalación (pasos detallados en README.md → "Google Sheets con Apps Script"):
  *  1. Crea una hoja de cálculo en Google Sheets → Extensiones → Apps Script.
@@ -14,6 +15,7 @@
  *  4. Configuración del proyecto (⚙) → Propiedades de la secuencia de comandos:
  *       SHEETS_TOKEN    = <el mismo valor que SHEETS_TOKEN en Render>   (obligatorio)
  *       SHEET_NAME      = Notas SOAP                                    (opcional)
+ *       SHEET_NAME_EN   = SOAP Notes (EN)                               (opcional)
  *       DRIVE_FOLDER_ID = <id de una carpeta de Drive>                  (opcional; si no,
  *                         se crea "DR.OSS SOAP notes · Imágenes" en Mi unidad)
  *       SPREADSHEET_ID  = <id>   (opcional; solo si el script NO está vinculado a la hoja)
@@ -27,12 +29,17 @@
  * (no se comparten). Cambia el token si se filtra y vuelve a implementar.
  */
 
-var SCRIPT_VERSION = 2;
+var SCRIPT_VERSION = 3;
 var HEADERS = [
   'Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias',
   'Imágenes', 'Hallazgos IA (imágenes)'
 ];
+var HEADERS_EN = [
+  'Date', 'Patient', 'Age', 'S', 'O', 'A', 'P', 'CDT plan', 'Total', 'Next visit', 'Review warnings',
+  'Images', 'AI image findings (non-diagnostic)'
+];
 var DEFAULT_SHEET_NAME = 'Notas SOAP';
+var DEFAULT_SHEET_NAME_EN = 'SOAP Notes (EN)';
 var DEFAULT_FOLDER_NAME = 'DR.OSS SOAP notes · Imágenes';
 var TOTAL_COLUMN = 9;
 var MAX_CELL = 49000;
@@ -78,10 +85,12 @@ function doGet() {
  */
 function autorizar() {
   var props = PropertiesService.getScriptProperties();
-  var sheet = getSheet_(props);
-  ensureHeaders_(sheet);
+  var sheet = getSheet_(props, 'es');
+  ensureHeaders_(sheet, HEADERS);
+  var sheetEn = getSheet_(props, 'en');
+  ensureHeaders_(sheetEn, HEADERS_EN);
   var folder = getRootFolder_(props);
-  Logger.log('Listo. Hoja: "' + sheet.getName() + '" · Carpeta de imágenes: "' + folder.getName() + '"');
+  Logger.log('Listo. Pestañas: "' + sheet.getName() + '" y "' + sheetEn.getName() + '" · Carpeta de imágenes: "' + folder.getName() + '"');
   if (!props.getProperty('SHEETS_TOKEN')) {
     Logger.log('Falta la propiedad SHEETS_TOKEN (Configuración del proyecto → Propiedades de la secuencia de comandos).');
   }
@@ -90,7 +99,7 @@ function autorizar() {
 /* ── Acciones ─────────────────────────────────────────────────── */
 
 function ping_(props) {
-  var sheet = getSheet_(props);
+  var sheet = getSheet_(props, 'es');
   var folder = getRootFolder_(props);
   return json_({
     ok: true,
@@ -126,8 +135,10 @@ function saveImage_(props, body) {
 }
 
 function appendRow_(props, body) {
+  var lang = body.sheet === 'en' ? 'en' : 'es';
+  var headers = lang === 'en' ? HEADERS_EN : HEADERS;
   var row = body.row;
-  if (!Array.isArray(row) || row.length !== HEADERS.length) return json_({ ok: false, error: 'bad_request' });
+  if (!Array.isArray(row) || row.length !== headers.length) return json_({ ok: false, error: 'bad_request' });
 
   var values = row.map(function (v, i) {
     if (i === TOTAL_COLUMN - 1) {
@@ -140,12 +151,12 @@ function appendRow_(props, body) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    var sheet = getSheet_(props);
-    ensureHeaders_(sheet);
+    var sheet = getSheet_(props, lang);
+    ensureHeaders_(sheet, headers);
     sheet.appendRow(values);
     var r = sheet.getLastRow();
     sheet.getRange(r, TOTAL_COLUMN).setNumberFormat('#,##0.00');
-    sheet.getRange(r, 1, 1, HEADERS.length).setVerticalAlignment('top').setWrap(true);
+    sheet.getRange(r, 1, 1, headers.length).setVerticalAlignment('top').setWrap(true);
     linkify_(sheet.getRange(r, 12), values[11]);
     return json_({ ok: true, row: r });
   } finally {
@@ -155,20 +166,23 @@ function appendRow_(props, body) {
 
 /* ── Hoja ─────────────────────────────────────────────────────── */
 
-function getSheet_(props) {
-  var name = props.getProperty('SHEET_NAME') || DEFAULT_SHEET_NAME;
+function getSheet_(props, lang) {
+  var name = lang === 'en'
+    ? props.getProperty('SHEET_NAME_EN') || DEFAULT_SHEET_NAME_EN
+    : props.getProperty('SHEET_NAME') || DEFAULT_SHEET_NAME;
   var id = props.getProperty('SPREADSHEET_ID');
   var ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('No hay hoja vinculada: define SPREADSHEET_ID en las propiedades del script.');
   return ss.getSheetByName(name) || ss.insertSheet(name);
 }
 
-function ensureHeaders_(sheet) {
+function ensureHeaders_(sheet, headers) {
+  var HEADERS = headers;
   var last = sheet.getLastRow();
   if (last > 0) {
     // Hoja de la versión 1 (11 columnas): agrega las 2 columnas nuevas al encabezado.
     var current = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0];
-    if (current[0] === 'Fecha' && current.length < HEADERS.length) {
+    if (current[0] === HEADERS[0] && current.length < HEADERS.length) {
       sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold').setFontColor('#ffffff').setBackground('#171629');
       sheet.setColumnWidth(12, 360);
       sheet.setColumnWidth(13, 360);

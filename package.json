@@ -1,6 +1,6 @@
 {
   "name": "dross-soap-notes",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "DR.OSS SOAP notes: documentación clínica odontológica por voz (español latinoamericano), notas SOAP y plan CDT. PWA instalable en iPhone y Windows.",
   "private": true,
   "main": "server.js",

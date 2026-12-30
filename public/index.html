@@ -324,6 +324,15 @@
         <svg aria-hidden="true" viewBox="0 0 24 24" class="ico"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="preview-lang">
+      <div class="seg" role="group" aria-label="Idioma del reporte">
+        <button type="button" class="seg-btn" data-lang="es" aria-pressed="true">Español</button>
+        <button type="button" class="seg-btn" data-lang="en" aria-pressed="false">English</button>
+        <button type="button" class="seg-btn" data-lang="both" aria-pressed="false">Ambos</button>
+      </div>
+      <p id="previewLangStatus" class="hint" role="status" aria-live="polite"></p>
+      <button id="retranslateBtn" class="btn btn-ghost btn-sm" type="button" hidden>Actualizar traducción</button>
+    </div>
     <div id="previewBody" class="dialog-body preview"></div>
     <div class="dialog-foot">
       <button id="printBtn" class="btn btn-ghost" type="button">Imprimir / PDF</button>
@@ -408,6 +417,14 @@
           </select>
         </div>
         <div class="field">
+          <label for="prefSheetsLang">Idioma en Google Sheets</label>
+          <select id="prefSheetsLang">
+            <option value="es">Español (pestaña “Notas SOAP”)</option>
+            <option value="en">English (tab “SOAP Notes (EN)”)</option>
+            <option value="both">Ambos: una fila en cada pestaña</option>
+          </select>
+        </div>
+        <div class="field">
           <label for="prefCsvSep">Separador CSV (Excel)</label>
           <select id="prefCsvSep">
             <option value=",">Coma ( , )</option>
@@ -431,5 +448,7 @@
       <p id="versionText" class="hint"></p>
     </div>
   </dialog>
+  <!-- Copia limpia de la vista previa solo para imprimir / guardar como PDF -->
+  <div id="printRoot" class="preview print-root" aria-hidden="true"></div>
 </body>
 </html>

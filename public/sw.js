@@ -6,7 +6,7 @@
  * - Navegación: red primero (respeta la sesión y las redirecciones a /login),
  *   con la interfaz en caché como respaldo sin conexión.
  */
-const VERSION = 'dross-v1.3.0';
+const VERSION = 'dross-v1.4.0';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 const PUBLIC_ASSETS = [

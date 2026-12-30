@@ -29,15 +29,28 @@ export const IMAGE_TYPES = [
   ['otra', 'Otra'],
 ];
 const TYPE_LABEL = Object.fromEntries(IMAGE_TYPES);
+const TYPE_LABEL_EN = {
+  periapical: 'Periapical X-ray',
+  aleta: 'Bitewing X-ray',
+  panoramica: 'Panoramic X-ray',
+  oclusal: 'Occlusal X-ray',
+  cbct: 'CBCT slice',
+  intraoral: 'Intraoral photo',
+  extraoral: 'Extraoral photo',
+  escaner: 'Intraoral scan capture',
+  otra: 'Other',
+};
 
-export function typeLabel(t) {
+export function typeLabel(t, lang = 'es') {
+  if (lang === 'en') return TYPE_LABEL_EN[t] || 'Image';
   return TYPE_LABEL[t] || 'Imagen';
 }
 
-/** "Rx periapical · pieza 30" */
-export function imageCaption(img, i) {
-  const parts = [`Imagen ${i + 1}`, typeLabel(img.tipo)];
-  if (img.pieza) parts.push(`pieza ${img.pieza}`);
+/** "Imagen 1 · Rx periapical · pieza 30" / "Image 1 · Periapical X-ray · tooth 30" */
+export function imageCaption(img, i, lang = 'es') {
+  const en = lang === 'en';
+  const parts = [`${en ? 'Image' : 'Imagen'} ${i + 1}`, typeLabel(img.tipo, lang)];
+  if (img.pieza) parts.push(`${en ? 'tooth' : 'pieza'} ${img.pieza}`);
   return parts.join(' · ');
 }
 
