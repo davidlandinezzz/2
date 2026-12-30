@@ -6,7 +6,7 @@
  * - Navegación, JS y CSS: red primero (respeta la sesión y evita mezclar una
  *   página nueva con código viejo); la caché es solo el respaldo sin conexión.
  */
-const VERSION = 'dross-v1.3.1';
+const VERSION = 'dross-v1.3.2';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 const PUBLIC_ASSETS = [

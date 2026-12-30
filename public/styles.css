@@ -2750,3 +2750,12 @@ body.has-actionbar .toasts {
     flex: 1 1 0;
   }
 }
+
+.pv-translating {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed rgba(159, 178, 255, 0.45);
+  color: var(--info);
+  font-size: 0.9rem;
+}

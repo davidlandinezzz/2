@@ -148,6 +148,7 @@ El servidor no arranca sin `APP_PASSWORD` (mínimo 8 caracteres). Si faltan clav
 | `LLM_PROVIDER` | No (`gemini`) | `gemini` o `claude`. |
 | `LLM_MODEL` | No | Por defecto `gemini-3.8-flash` (Gemini) o `claude-sonnet-5-5` (Claude). |
 | `LLM_FALLBACK_MODELS` | No | Modelos de respaldo separados por comas, usados si el principal está saturado (429/5xx) o no existe (404). Por defecto con Gemini: `gemini-3.5-flash,gemini-3.5-flash-lite,gemini-2.5-flash`. `none` los desactiva. |
+| `LLM_TRANSLATE_MODELS` | No | Modelos para la traducción al inglés, en orden. Por defecto se intenta primero uno rápido (`gemini-3.5-flash-lite` o `claude-haiku-5-5`) y luego los de la síntesis. La traducción tiene un límite de ~75 s en el servidor y 95 s en la app. |
 | `LLM_API_KEY` | **Sí** para síntesis | Clave del proveedor elegido. |
 | `GOOGLE_SCRIPT_URL` | Para Sheets | URL `/exec` del Apps Script desplegado. |
 | `SHEETS_TOKEN` | Para Sheets | Token compartido con el Apps Script (genera uno largo y aleatorio). |
@@ -388,6 +389,6 @@ Códigos de cierre del WebSocket: `4001` no autorizado · `4002` STT sin configu
 | Sheets: "El Apps Script no devolvió JSON" | La implementación no tiene acceso "Cualquier persona" o la URL no es la de `/exec`. |
 | Sheets: "no tiene permiso para Google Drive" | En el editor del Apps Script ejecuta la función **autorizar** y acepta los permisos; luego crea una nueva versión de la implementación. |
 | Una imagen del iPhone o de Windows "no se pudo abrir" | Formato HEIC en Windows o DICOM: expórtala como JPG/PNG (o usa **Tomar foto** en el iPhone). |
-| La traducción al inglés no aparece | Requiere `LLM_API_KEY`. En la vista previa pulsa **Actualizar traducción**; si falla, el mensaje indica la causa. |
+| La traducción al inglés tarda o falla | La vista previa muestra los segundos y, si falla, el motivo real y **Reintentar traducción**; mientras tanto puedes imprimir en español. Menú → **Probar conexión con la IA** incluye una prueba de traducción con su tiempo y modelo. |
 | Sheets: "El token no coincide" | `SHEETS_TOKEN` del `.env` y la propiedad del script deben ser idénticos. |
 | El historial desapareció | Se borraron los datos del navegador o se usa otro navegador/la app instalada (almacenamientos distintos). Exporta CSV periódicamente o usa Google Sheets como respaldo. |

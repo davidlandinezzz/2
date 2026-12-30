@@ -12,7 +12,7 @@ import {
 /* ════════════════════════ Constantes y estado ════════════════════════ */
 
 /** Debe coincidir con package.json (lo verifica una prueba). */
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.3.2';
 
 const FASES = ['Realizado hoy', 'Urgente', 'Fase 1 · Control', 'Fase 2 · Restaurador', 'Fase 3 · Mantenimiento'];
 const SHEET_HEADERS = ['Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias', 'Imágenes', 'Hallazgos IA (imágenes)'];
@@ -877,6 +877,8 @@ const REPORT_TEXT = {
   },
 };
 
+const TRANSLATE_TIMEOUT_MS = 95000;
+
 const phaseLabel = (f, lang) => (lang === 'en' ? PHASE_EN[f] || f : f);
 
 /** Huella del contenido traducible: si cambia, la traducción al inglés quedó desactualizada. */
@@ -1025,7 +1027,16 @@ async function ensureEnglish(note, { force = false } = {}) {
   if (!force && englishFresh(note)) return note.en.nota;
   if (state.translating && state.translating.id === note.id) return state.translating.promise;
   const hash = englishHash(note);
-  const promise = api('/api/translate', { method: 'POST', body: { nota: noteForServer(note) }, retries: 1 })
+  // Nunca se queda "pensando": se corta a los 95 s con un mensaje claro.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TRANSLATE_TIMEOUT_MS);
+  const promise = api('/api/translate', { method: 'POST', body: { nota: noteForServer(note) }, signal: ctrl.signal })
+    .catch((err) => {
+      if (err && err.name === 'AbortError') {
+        throw new ApiError('La IA tardó demasiado en traducir. Pulsa “Reintentar traducción” en un momento.', 0, 'translate_timeout');
+      }
+      throw err;
+    })
     .then(({ nota }) => {
       const en = { hash, nota, fecha: new Date().toISOString() };
       note.en = en;
@@ -1033,6 +1044,7 @@ async function ensureEnglish(note, { force = false } = {}) {
       return nota;
     })
     .finally(() => {
+      clearTimeout(timer);
       if (state.translating && state.translating.promise === promise) state.translating = null;
     });
   state.translating = { id: note.id, promise };
@@ -1049,32 +1061,41 @@ async function renderPreviewMode({ force = false } = {}) {
   const note = state.previewNote;
   const mode = state.previewMode;
   for (const b of $$('.seg-btn')) b.setAttribute('aria-pressed', String(b.dataset.lang === mode));
-  $('#retranslateBtn').hidden = true;
+  const retry = $('#retranslateBtn');
+  retry.hidden = true;
+  retry.textContent = 'Actualizar traducción';
   const body = $('#previewBody');
   const needsEn = mode === 'en' || mode === 'both';
   if (needsEn && (force || !englishFresh(note))) {
-    body.replaceChildren(...buildPreview(note, 'es'));
+    // Mientras traduce, se ve (y se puede imprimir) el español; nunca queda bloqueado.
+    const pending = h('p', { class: 'pv-translating', role: 'status', text: 'Preparando la versión en inglés…' });
+    body.replaceChildren(...buildPreview(note, 'es'), ...(mode === 'both' ? [pending] : []));
     syncPrint(note, 'es');
-    setPreviewStatus(note.en && !force ? 'La nota cambió: actualizando la traducción al inglés…' : 'Traduciendo al inglés con IA…', 'info');
-    $('#printBtn').disabled = true;
+    const started = Date.now();
+    const label = note.en && !force ? 'La nota cambió: actualizando la traducción al inglés' : 'Traduciendo al inglés con IA';
+    const tick = () => setPreviewStatus(`${label}… ${Math.round((Date.now() - started) / 1000)} s · mientras tanto puedes imprimir en español.`, 'info');
+    tick();
+    const clock = setInterval(tick, 1000);
     try {
       await ensureEnglish(note, { force });
     } catch (err) {
       if (state.previewNote !== note || state.previewMode !== mode) return;
+      pending.remove();
       setPreviewStatus(`No se pudo traducir: ${err.message}`, 'error');
-      $('#retranslateBtn').hidden = false;
-      $('#printBtn').disabled = false;
+      retry.textContent = 'Reintentar traducción';
+      retry.hidden = false;
       return;
+    } finally {
+      clearInterval(clock);
     }
     if (state.previewNote !== note || state.previewMode !== mode) return;
   }
-  $('#printBtn').disabled = false;
   body.replaceChildren(...reportNodes(note, mode));
   body.scrollTop = 0;
   syncPrint(note, mode);
   if (needsEn) {
     setPreviewStatus(`Traducción al inglés hecha con IA${note.en ? ` (${fmtDateTime(note.en.fecha)})` : ''}. Revísala antes de usarla en reclamos.`);
-    $('#retranslateBtn').hidden = false;
+    retry.hidden = false;
   } else {
     setPreviewStatus('');
   }
@@ -1104,6 +1125,10 @@ function syncPrint(note, mode) {
 function printReport() {
   const note = state.previewNote || state.note;
   if (!$('#printRoot').childElementCount) syncPrint(note, state.previewMode || 'es');
+  const wanted = state.previewMode || 'es';
+  if (wanted !== 'es' && $('#printRoot').dataset.mode === 'es') {
+    toast('La versión en inglés aún no está lista: se imprime en español. Vuelve a imprimir cuando termine la traducción.', { type: 'warn', timeout: 7000 });
+  }
   window.scrollTo(0, 0);
   window.print(); // directo en el toque: Safari puede bloquear print() tras una espera
 }
@@ -2108,7 +2133,7 @@ async function runDiagnostics() {
   const btn = $('#diagBtn');
   const out = $('#diagOut');
   btn.disabled = true;
-  btn.textContent = 'Probando… (hasta 1 min)';
+  btn.textContent = 'Probando… (hasta 2 min)';
   out.hidden = false;
   out.replaceChildren(h('p', { class: 'hint', text: 'Enviando una consulta ficticia a la IA…' }));
   try {
@@ -2118,6 +2143,10 @@ async function runDiagnostics() {
       h('p', { class: t.ok ? 'diag-ok' : 'diag-bad', text: t.ok ? `✔ ${t.message}` : `✘ ${t.message}` }),
       h('p', { class: 'hint', text: `Modelo configurado: ${llm.model}${t.model && t.model !== llm.model ? ` · respondió: ${t.model}` : ''}${t.ms ? ` · ${(t.ms / 1000).toFixed(1)} s` : ''}` }),
     ];
+    if (llm.translate) {
+      const tr = llm.translate;
+      lines.push(h('p', { class: tr.ok ? 'diag-ok' : 'diag-bad', text: `${tr.ok ? '✔' : '✘'} Traducción: ${tr.message}${tr.model ? ` · ${tr.model}` : ''}${tr.ms ? ` · ${(tr.ms / 1000).toFixed(1)} s` : ''}` }));
+    }
     if (llm.available) lines.push(h('p', { class: 'hint', text: `Modelos disponibles con tu clave: ${llm.available.length ? llm.available.join(', ') : 'ninguno'}` }));
     if (llm.listError) lines.push(h('p', { class: 'hint', text: `No se pudo listar modelos: ${llm.listError}` }));
     lines.push(h('p', { class: 'hint', text: `Servidor v${version}${commit ? ` · ${commit}` : ''}` }));

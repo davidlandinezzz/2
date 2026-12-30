@@ -140,3 +140,27 @@ test('las imágenes viajan a Gemini como inlineData con su rótulo, después de 
     global.fetch = original;
   }
 });
+
+test('traducción: usa primero el modelo rápido con poco razonamiento; si no acepta el ajuste, repite sin él', async () => {
+  const bodies = [];
+  const original = global.fetch;
+  global.fetch = async (url, opts) => {
+    const model = decodeURIComponent(String(url).match(/models\/([^:?]+):/)[1]);
+    const body = JSON.parse(opts.body);
+    bodies.push({ model, thinking: body.generationConfig.thinkingConfig || null });
+    if (body.generationConfig.thinkingConfig) {
+      return fail(400, 'INVALID_ARGUMENT', 'Thinking level is not supported for this model.');
+    }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ S: 'Denies pain.' }) }] } }] }), { status: 200 });
+  };
+  try {
+    const out = await llm.translate({ S: 'Niega dolor.', plan: [], advertencias: [], hallazgos_imagen: [] });
+    assert.equal(out.S, 'Denies pain.');
+    assert.deepEqual(bodies, [
+      { model: 'gemini-3.5-flash-lite', thinking: { thinkingLevel: 'low' } },
+      { model: 'gemini-3.5-flash-lite', thinking: null },
+    ]);
+  } finally {
+    global.fetch = original;
+  }
+});
