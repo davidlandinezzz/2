@@ -4,11 +4,15 @@ import {
 } from './util.js';
 import { renderDots } from './dotmatrix.js';
 import { CaptureSession, MicError, extForMime } from './capture.js';
+import {
+  MAX_IMAGES, IMAGE_TYPES, typeLabel, imageCaption, ImageError, putImage, getImage, collectGarbage, clearAllImages,
+  requestPersistence, processFile, aiVersion, imageUrl, releaseImageUrls,
+} from './images.js';
 
 /* ════════════════════════ Constantes y estado ════════════════════════ */
 
 const FASES = ['Realizado hoy', 'Urgente', 'Fase 1 · Control', 'Fase 2 · Restaurador', 'Fase 3 · Mantenimiento'];
-const SHEET_HEADERS = ['Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias'];
+const SHEET_HEADERS = ['Fecha', 'Paciente', 'Edad', 'S', 'O', 'A', 'P', 'Plan CDT', 'Total', 'Próxima cita', 'Advertencias', 'Imágenes', 'Hallazgos IA (imágenes)'];
 const KEYS = { draft: 'dross.draft.v1', history: 'dross.history.v1', prefs: 'dross.prefs.v1', catalog: 'dross.catalog.v1' };
 const MAX_UPLOAD = 200 * 1024 * 1024;
 const AUDIO_EXT = ['m4a', 'mp3', 'wav', 'ogg', 'aac', 'webm'];
@@ -23,7 +27,7 @@ const state = {
   catalog: [],
   catalogMap: new Map(),
   catalogDescs: new Set(),
-  prefs: { autoSynth: true, diarize: true, currency: 'USD', csvSep: ',' },
+  prefs: { autoSynth: true, diarize: true, aiImages: true, currency: 'USD', csvSep: ',' },
   capture: null,
   recording: false,
   busyRec: false,
@@ -36,6 +40,7 @@ const state = {
   installPrompt: null,
   sheetsTimer: null,
   view: 'capture',
+  imageBusy: false,
 };
 
 /* ════════════════════════ Utilidades de nota ════════════════════════ */
@@ -53,6 +58,8 @@ function emptyNote() {
     proxima_cita: '',
     plan: [],
     advertencias: [],
+    hallazgos_imagen: [],
+    imagenes: [],
     transcripcion: '',
     consentimiento: { otorgado: false, fecha: '' },
     sheets: { estado: 'no_enviado', fecha: '', error: '', intentos: 0 },
@@ -66,6 +73,8 @@ function normalizeLoaded(n) {
   const note = { ...base, ...(n && typeof n === 'object' ? n : {}) };
   note.plan = Array.isArray(note.plan) ? note.plan.map(planItem) : [];
   note.advertencias = Array.isArray(note.advertencias) ? note.advertencias.map(String) : [];
+  note.hallazgos_imagen = Array.isArray(note.hallazgos_imagen) ? note.hallazgos_imagen.map(String) : [];
+  note.imagenes = Array.isArray(note.imagenes) ? note.imagenes.filter((m) => m && m.id).map(imageMeta) : [];
   note.consentimiento = { ...base.consentimiento, ...(note.consentimiento || {}) };
   note.sheets = { ...base.sheets, ...(note.sheets || {}) };
   if (note.sheets.estado === 'enviando') note.sheets.estado = 'pendiente';
@@ -83,6 +92,20 @@ function planItem(it = {}) {
   };
 }
 
+function imageMeta(m = {}) {
+  return {
+    id: String(m.id),
+    tipo: IMAGE_TYPES.some(([k]) => k === m.tipo) ? m.tipo : 'otra',
+    pieza: String(m.pieza || '').toUpperCase(),
+    nombre: String(m.nombre || ''),
+    ancho: Number(m.ancho) || 0,
+    alto: Number(m.alto) || 0,
+    bytes: Number(m.bytes) || 0,
+    creado: String(m.creado || ''),
+    drive: m.drive && m.drive.url ? { url: String(m.drive.url) } : null,
+  };
+}
+
 /** Contenido clínico (lo que se guarda y se compara para detectar cambios). */
 function coreOf(note) {
   return {
@@ -96,6 +119,8 @@ function coreOf(note) {
     proxima_cita: note.proxima_cita,
     plan: note.plan.map(planItem),
     advertencias: note.advertencias.filter((a) => a.trim()),
+    hallazgos_imagen: note.hallazgos_imagen.filter((a) => a.trim()),
+    imagenes: note.imagenes.map((m) => ({ id: m.id, tipo: m.tipo, pieza: m.pieza })),
   };
 }
 
@@ -103,7 +128,10 @@ const snapshot = (note) => JSON.stringify({ ...coreOf(note), t: note.transcripci
 const isDirty = () => snapshot(state.note) !== state.savedSnapshot;
 
 function hasClinicalContent(note) {
-  return Boolean(note.paciente || note.edad || note.S || note.O || note.A || note.P || note.proxima_cita || note.plan.length || note.advertencias.length);
+  return Boolean(
+    note.paciente || note.edad || note.S || note.O || note.A || note.P || note.proxima_cita ||
+      note.plan.length || note.advertencias.length || note.imagenes.length || note.hallazgos_imagen.length
+  );
 }
 
 function planTotal(plan) {
@@ -280,6 +308,8 @@ function renderNoteFields() {
   $('#transcript').value = state.note.transcripcion || '';
   $('#consent').checked = Boolean(state.note.consentimiento.otorgado);
   renderWarnings();
+  renderAiFindings();
+  renderImages();
   updateConsentUI();
 }
 
@@ -290,6 +320,13 @@ function bindNote() {
       touch();
     });
   }
+  $('#addAiFinding').addEventListener('click', () => {
+    state.note.hallazgos_imagen.push('');
+    renderAiFindings();
+    const inputs = $$('#aiImgList textarea');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+    touch();
+  });
   $('#addWarn').addEventListener('click', () => {
     state.note.advertencias.push('');
     renderWarnings();
@@ -331,6 +368,263 @@ function renderWarnings() {
   );
   $('#warnEmpty').hidden = items.length > 0;
   $('#warnCard').classList.toggle('has-warnings', items.some((a) => a.trim()));
+}
+
+function renderAiFindings() {
+  const n = state.note;
+  const list = $('#aiImgList');
+  list.replaceChildren(
+    ...n.hallazgos_imagen.map((text, i) => {
+      const input = h('textarea', { rows: '2', 'aria-label': `Hallazgo sugerido ${i + 1}`, class: 'warn-input' });
+      input.value = text;
+      input.addEventListener('input', () => {
+        n.hallazgos_imagen[i] = input.value;
+        touch();
+      });
+      return h(
+        'li',
+        { class: 'warn-item' },
+        h('span', { class: 'warn-dot', 'aria-hidden': 'true' }),
+        input,
+        h('button', {
+          type: 'button',
+          class: 'icon-btn icon-btn-sm',
+          'aria-label': `Quitar hallazgo ${i + 1}`,
+          text: '×',
+          onclick: () => {
+            n.hallazgos_imagen.splice(i, 1);
+            renderAiFindings();
+            touch();
+          },
+        })
+      );
+    })
+  );
+  $('#aiImgEmpty').hidden = n.hallazgos_imagen.length > 0;
+  $('#aiImgCard').hidden = !(n.imagenes.length || n.hallazgos_imagen.length);
+  renderThumbStrip();
+}
+
+/* ════════════════════════ Imágenes clínicas ════════════════════════ */
+
+let shownImageIds = [];
+
+function thumbButton(img, i, { compact = false } = {}) {
+  const pic = h('img', { alt: imageCaption(img, i), loading: 'lazy', decoding: 'async' });
+  imageUrl(img.id).then((url) => {
+    if (url) pic.src = url;
+    else pic.alt = `${imageCaption(img, i)} (no disponible en este dispositivo)`;
+  });
+  return h(
+    'button',
+    { type: 'button', class: 'img-thumb', 'aria-label': `Ver ${imageCaption(img, i)}`, onclick: () => openImage(img, i) },
+    pic,
+    compact ? null : h('span', { class: 'img-num', text: String(i + 1) })
+  );
+}
+
+function renderThumbStrip() {
+  $('#aiImgThumbs').replaceChildren(...state.note.imagenes.map((img, i) => h('li', {}, thumbButton(img, i, { compact: true }))));
+}
+
+function renderImages() {
+  const n = state.note;
+  const keep = new Set(n.imagenes.map((m) => m.id));
+  releaseImageUrls(shownImageIds.filter((id) => !keep.has(id)));
+  shownImageIds = [...keep];
+  const grid = $('#imageGrid');
+  grid.replaceChildren(
+    ...n.imagenes.map((img, i) => {
+      const tipo = h(
+        'select',
+        { 'aria-label': `Tipo de la imagen ${i + 1}` },
+        IMAGE_TYPES.map(([k, label]) => h('option', { value: k, text: label }))
+      );
+      tipo.value = img.tipo;
+      tipo.addEventListener('change', () => {
+        img.tipo = tipo.value;
+        touch();
+        renderThumbStrip();
+      });
+      const pieza = h('input', {
+        type: 'text',
+        value: img.pieza,
+        placeholder: 'Pieza',
+        'aria-label': `Pieza de la imagen ${i + 1} (Universal)`,
+        title: 'Sistema Universal: 1–32 o A–T. Déjalo vacío si incluye varias piezas.',
+        autocapitalize: 'characters',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        maxlength: '12',
+      });
+      pieza.setAttribute('aria-invalid', String(!validPieza(img.pieza)));
+      pieza.addEventListener('input', () => {
+        const v = pieza.value.toUpperCase();
+        if (pieza.value !== v) pieza.value = v;
+        img.pieza = v.trim();
+        pieza.setAttribute('aria-invalid', String(!validPieza(img.pieza)));
+        touch();
+      });
+      const meta = [h('span', { text: img.ancho ? `${img.ancho}×${img.alto}` : '' }), h('span', { text: img.bytes ? formatBytes(img.bytes) : '' })];
+      if (img.drive && img.drive.url) meta.push(h('span', { class: 'ok', text: 'En Drive' }));
+      return h(
+        'li',
+        { class: 'img-tile' },
+        h(
+          'div',
+          { class: 'img-thumb-wrap' },
+          thumbButton(img, i),
+          h('button', {
+            type: 'button',
+            class: 'icon-btn icon-btn-sm img-remove',
+            'aria-label': `Quitar la imagen ${i + 1}`,
+            text: '×',
+            onclick: () => removeImage(img.id),
+          })
+        ),
+        h('div', { class: 'img-fields' }, tipo, pieza),
+        h('p', { class: 'img-meta' }, meta)
+      );
+    })
+  );
+  $('#imagesEmpty').hidden = n.imagenes.length > 0;
+  const full = n.imagenes.length >= MAX_IMAGES;
+  const disabled = !n.consentimiento.otorgado || full || state.imageBusy;
+  for (const id of ['photoInput', 'imageInput']) $(`#${id}`).disabled = disabled;
+  for (const id of ['photoLabel', 'imageLabel']) $(`#${id}`).classList.toggle('is-disabled', disabled);
+  $('#aiImgCard').hidden = !(n.imagenes.length || n.hallazgos_imagen.length);
+  renderThumbStrip();
+}
+
+function setImagesMsg(text, tone = 'error') {
+  const el = $('#imagesMsg');
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.dataset.tone = tone;
+}
+
+function guessType(name) {
+  const s = String(name || '').toLowerCase();
+  if (/pano|opg|orto/.test(s)) return 'panoramica';
+  if (/aleta|bite|bw/.test(s)) return 'aleta';
+  if (/peri|pa\b/.test(s)) return 'periapical';
+  if (/cbct|tomo|cone/.test(s)) return 'cbct';
+  if (/scan|escan|trios|itero|medit|stl/.test(s)) return 'escaner';
+  return 'periapical';
+}
+
+async function addImageFiles(fileList, { fromCamera = false } = {}) {
+  const n = state.note;
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  if (!n.consentimiento.otorgado) {
+    setImagesMsg('Confirma el consentimiento informado antes de adjuntar imágenes.', 'warn');
+    return;
+  }
+  const room = MAX_IMAGES - n.imagenes.length;
+  if (room <= 0) {
+    setImagesMsg(`Máximo ${MAX_IMAGES} imágenes por nota.`, 'warn');
+    return;
+  }
+  setImagesMsg('');
+  state.imageBusy = true;
+  renderImages();
+  const errors = [];
+  let added = 0;
+  requestPersistence();
+  for (const file of files.slice(0, room)) {
+    try {
+      const out = await processFile(file);
+      const id = uid();
+      await putImage({ id, noteId: n.id, blob: out.blob, thumb: out.thumb, mime: 'image/jpeg', creado: new Date().toISOString() });
+      if (state.note !== n) break; // se cambió de nota mientras se procesaba
+      n.imagenes.push(
+        imageMeta({
+          id,
+          tipo: fromCamera ? 'periapical' : guessType(file.name),
+          nombre: file.name || (fromCamera ? 'foto.jpg' : 'imagen.jpg'),
+          ancho: out.width,
+          alto: out.height,
+          bytes: out.blob.size,
+          creado: new Date().toISOString(),
+        })
+      );
+      added++;
+      touch();
+      renderImages();
+    } catch (err) {
+      errors.push(err instanceof ImageError ? err.message : `No se pudo procesar "${file.name || 'la imagen'}".`);
+      if (err && err.code === 'quota') break;
+    }
+  }
+  state.imageBusy = false;
+  renderImages();
+  if (files.length > room) errors.push(`Solo se agregaron ${room === 1 ? '1 imagen' : `${room} imágenes`}: el máximo es ${MAX_IMAGES} por nota.`);
+  if (errors.length) setImagesMsg(errors.join(' '), added ? 'warn' : 'error');
+  if (added) toast(`${added === 1 ? '1 imagen adjunta' : `${added} imágenes adjuntas`}. Indica el tipo y la pieza.`, { type: 'ok' });
+}
+
+async function removeImage(id) {
+  const n = state.note;
+  const i = n.imagenes.findIndex((m) => m.id === id);
+  if (i < 0) return;
+  const ok = await confirmDialog('Quitar imagen', `¿Quitar la imagen ${i + 1} (${typeLabel(n.imagenes[i].tipo)}) de esta nota?`, 'Quitar', 'Cancelar', true);
+  if (!ok) return;
+  n.imagenes.splice(i, 1);
+  touch();
+  renderImages();
+  gcImages();
+}
+
+async function openImage(img, i) {
+  const dlg = $('#dlgImage');
+  const pic = $('#imageFull');
+  $('#imageTitle').textContent = imageCaption(img, i);
+  pic.removeAttribute('src');
+  pic.alt = imageCaption(img, i);
+  $('#imageInfo').textContent = [img.ancho ? `${img.ancho}×${img.alto} px` : '', img.bytes ? formatBytes(img.bytes) : '', img.drive && img.drive.url ? 'Copia en Google Drive' : 'Solo en este dispositivo'].filter(Boolean).join(' · ');
+  openDialog(dlg);
+  const url = await imageUrl(img.id, { full: true });
+  if (url) pic.src = url;
+  else $('#imageInfo').textContent = 'La imagen no está en este dispositivo.';
+}
+
+function referencedImageIds() {
+  const ids = new Set(state.note.imagenes.map((m) => m.id));
+  for (const n of getHistory()) for (const m of n.imagenes || []) ids.add(m.id);
+  return ids;
+}
+
+function gcImages() {
+  collectGarbage(referencedImageIds()).catch(() => {});
+}
+
+function bindImages() {
+  $('#photoInput').addEventListener('change', (e) => {
+    addImageFiles(e.target.files, { fromCamera: true });
+    e.target.value = '';
+  });
+  $('#imageInput').addEventListener('change', (e) => {
+    addImageFiles(e.target.files);
+    e.target.value = '';
+  });
+  const card = $('.images-card');
+  card.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    card.classList.add('is-drag');
+  });
+  card.addEventListener('dragleave', () => card.classList.remove('is-drag'));
+  card.addEventListener('drop', (e) => {
+    e.preventDefault();
+    card.classList.remove('is-drag');
+    addImageFiles([...(e.dataTransfer.files || [])].filter((f) => /^image\//.test(f.type) || !f.type));
+  });
+  const pref = $('#prefAiImages');
+  pref.checked = state.prefs.aiImages !== false;
+  pref.addEventListener('change', () => {
+    state.prefs.aiImages = pref.checked;
+    savePrefs();
+  });
 }
 
 /* ════════════════════════ Plan CDT ════════════════════════ */
@@ -576,6 +870,34 @@ function buildPreview(note) {
   );
 
   const warnings = note.advertencias.filter((a) => a.trim());
+  const findings = (note.hallazgos_imagen || []).filter((a) => a.trim());
+  const imgs = note.imagenes || [];
+  const imageSection = imgs.length
+    ? h(
+        'section',
+        { class: 'pv-images' },
+        h('h3', { text: 'Imágenes adjuntas' }),
+        h(
+          'ul',
+          { class: 'pv-image-grid' },
+          imgs.map((img, i) => {
+            const pic = h('img', { alt: imageCaption(img, i) });
+            imageUrl(img.id).then((url) => {
+              if (url) pic.src = url;
+            });
+            return h('li', {}, h('figure', {}, pic, h('figcaption', { text: imageCaption(img, i) })));
+          })
+        )
+      )
+    : null;
+  const aiSection = findings.length
+    ? h(
+        'section',
+        { class: 'pv-ai' },
+        h('h3', { text: 'Hallazgos sugeridos por IA en imágenes (no diagnósticos)' }),
+        h('ul', {}, findings.map((w) => h('li', { text: w })))
+      )
+    : null;
   return [
     h('div', { class: 'pv-meta' }, row('Paciente', note.paciente), row('Fecha', note.fecha), row('Edad', note.edad), row('Próxima cita', note.proxima_cita)),
     warnings.length ? h('section', { class: 'pv-warn' }, h('h3', { text: 'Advertencias para revisión' }), h('ul', {}, warnings.map((w) => h('li', { text: w })))) : null,
@@ -583,6 +905,8 @@ function buildPreview(note) {
     section('O', 'Objetivo', note.O),
     section('A', 'Análisis', note.A),
     section('P', 'Plan', note.P),
+    aiSection,
+    imageSection,
     h('section', { class: 'pv-plan' }, h('h3', { text: 'Plan de tratamiento por fase' }), tables.length ? tables : h('p', { class: 'hint', text: 'Sin procedimientos.' })),
     h('div', { class: 'pv-total' }, h('span', { text: 'Total general estimado' }), h('strong', { text: formatMoney(planTotal(note.plan), cur) })),
     h('p', { class: 'pv-disclaimer', text: 'Los códigos CDT son sugerencias; confírmalos con el manual vigente de la ADA antes de facturar. Nota generada con asistencia de IA: requiere revisión y firma del odontólogo.' }),
@@ -673,11 +997,12 @@ async function sendToSheets(id, { confirmResend = true, silent = false } = {}) {
   note = findNote(id);
   setSheetsState(id, { estado: 'enviando' });
   try {
-    await api('/api/sheets', { method: 'POST', body: { nota: noteForServer(note) } });
+    const res = await api('/api/sheets', { method: 'POST', body: await sheetsBody(note) });
+    if (res && Array.isArray(res.imagenes)) setImageLinks(id, res.imagenes);
     setSheetsState(id, { estado: 'enviado', fecha: new Date().toISOString(), error: '', intentos: 0 });
     if (!silent) toast('Enviado a Google Sheets.', { type: 'ok' });
   } catch (err) {
-    const permanent = ['sheets_not_configured', 'sheets_unauthorized', 'sheets_script_config', 'sheets_bad_request', 'sheets_bad_response', 'no_note'];
+    const permanent = ['sheets_not_configured', 'sheets_unauthorized', 'sheets_script_config', 'sheets_bad_request', 'sheets_bad_response', 'sheets_script_outdated', 'sheets_drive_denied', 'sheets_bad_url', 'no_note', 'bad_image', 'image_too_large', 'images_too_large', 'too_many_images'];
     if (err.status === 401) {
       setSheetsState(id, { estado: 'pendiente', error: err.message });
       return;
@@ -694,6 +1019,48 @@ async function sendToSheets(id, { confirmResend = true, silent = false } = {}) {
       toast(giveUp ? `No se pudo enviar a Google Sheets: ${err.message}` : 'No se pudo enviar a Google Sheets. Se reintentará automáticamente.', { type: giveUp ? 'error' : 'warn' });
     }
     if (!giveUp) scheduleSheetsRetry(intentos);
+  }
+}
+
+/** JSON si no hay imágenes nuevas; multipart con las imágenes guardadas si las hay. */
+async function sheetsBody(note) {
+  const nota = { ...noteForServer(note), id: note.id };
+  const imagenes = (note.imagenes || []).map((img, i) => ({
+    id: img.id,
+    n: i + 1,
+    tipo: typeLabel(img.tipo),
+    pieza: img.pieza,
+    url: img.drive && img.drive.url ? img.drive.url : '',
+  }));
+  const pending = imagenes.filter((m) => !m.url);
+  if (!pending.length) return { nota, imagenes };
+  const form = new FormData();
+  for (const m of pending) {
+    const rec = await getImage(m.id);
+    if (rec && rec.blob) form.append('imagen', rec.blob, `${m.id}.jpg`);
+    else m.missing = true;
+  }
+  form.append('payload', JSON.stringify({ nota, imagenes }));
+  return form;
+}
+
+function setImageLinks(noteId, links) {
+  const apply = (n) => {
+    for (const l of links) {
+      const img = (n.imagenes || []).find((m) => m.id === l.id);
+      if (img && l.url) img.drive = { url: String(l.url) };
+    }
+  };
+  if (state.note && state.note.id === noteId) {
+    apply(state.note);
+    saveDraft();
+    renderImages();
+  }
+  const list = getHistory();
+  const item = list.find((n) => n.id === noteId);
+  if (item) {
+    apply(item);
+    setHistory(list);
   }
 }
 
@@ -735,6 +1102,8 @@ function sheetRow(note) {
   return [
     note.fecha, note.paciente, note.edad, note.S, note.O, note.A, note.P, planToString(note.plan),
     planTotal(note.plan).toFixed(2), note.proxima_cita, note.advertencias.filter((a) => a.trim()).join(' | '),
+    (note.imagenes || []).map((img, i) => `${imageCaption(img, i)}: ${img.drive && img.drive.url ? img.drive.url : 'solo en el dispositivo'}`).join(' | '),
+    (note.hallazgos_imagen || []).filter((a) => a.trim()).join(' | '),
   ];
 }
 
@@ -861,6 +1230,7 @@ async function deleteFromHistory(id) {
   const ok = await confirmDialog('Eliminar nota', `¿Eliminar definitivamente la nota de ${n.paciente || 'paciente sin nombre'} (${n.fecha})? Esta acción no se puede deshacer en este dispositivo.`, 'Eliminar', 'Cancelar', true);
   if (!ok) return;
   setHistory(getHistory().filter((x) => x.id !== id));
+  gcImages();
   if (state.note.id === id) {
     state.savedSnapshot = '';
     updateNoteStatus();
@@ -891,6 +1261,8 @@ async function newNote() {
   }
   clearAudio();
   loadNote(emptyNote());
+  gcImages();
+  setImagesMsg('');
   setRecMessage('');
   setUploadMsg('');
   renderTimer(0);
@@ -912,6 +1284,7 @@ function updateConsentUI() {
       : 'Pulsa para grabar la consulta.'
     : 'Confirma el consentimiento informado para habilitar la grabación y la subida de audio.';
   $('#retranscribeBtn').disabled = !ok || Boolean(state.upload) || state.recording;
+  if (state.note) renderImages();
 }
 
 function bindConsent() {
@@ -1384,11 +1757,26 @@ async function synthesize({ auto = false, skipConfirm = false } = {}) {
   btn.classList.add('is-busy');
   $('span', btn).textContent = 'Generando nota…';
   try {
-    const { nota } = await api('/api/synthesize', {
-      method: 'POST',
-      body: { transcripcion: transcript, fecha_consulta: todayISO() },
-      retries: 1,
-    });
+    const payload = { transcripcion: transcript, fecha_consulta: todayISO() };
+    const useImages = state.prefs.aiImages !== false && state.note.imagenes.length > 0;
+    let body = payload;
+    if (useImages) {
+      $('span', btn).textContent = 'Preparando imágenes…';
+      const form = new FormData();
+      const meta = [];
+      for (const [i, img] of state.note.imagenes.entries()) {
+        const rec = await getImage(img.id);
+        if (!rec || !rec.blob) continue;
+        const small = await aiVersion(rec.blob);
+        meta.push({ n: i + 1, tipo: typeLabel(img.tipo), pieza: img.pieza });
+        form.append('imagen', small, `imagen-${i + 1}.jpg`);
+      }
+      payload.imagenes = meta;
+      form.append('payload', JSON.stringify(payload));
+      body = meta.length ? form : payload;
+      $('span', btn).textContent = 'Generando nota…';
+    }
+    const { nota } = await api('/api/synthesize', { method: 'POST', body, retries: 1 });
     const n = state.note;
     n.paciente = nota.paciente || '';
     n.fecha = nota.fecha || todayISO();
@@ -1400,6 +1788,7 @@ async function synthesize({ auto = false, skipConfirm = false } = {}) {
     n.proxima_cita = nota.proxima_cita || '';
     n.plan = (nota.plan || []).map(planItem);
     n.advertencias = (nota.advertencias || []).map(String);
+    n.hallazgos_imagen = (nota.hallazgos_imagen || []).map(String);
     n.transcripcion = $('#transcript').value;
     renderNoteFields();
     renderPlan();
@@ -1532,8 +1921,32 @@ async function runDiagnostics() {
   }
 }
 
+async function runSheetsTest() {
+  const btn = $('#sheetsTestBtn');
+  const out = $('#diagOut');
+  btn.disabled = true;
+  btn.textContent = 'Probando Sheets…';
+  out.hidden = false;
+  out.replaceChildren(h('p', { class: 'hint', text: 'Comprobando el Apps Script, la hoja y la carpeta de Drive (no se escribe ningún dato)…' }));
+  try {
+    const r = await api('/api/sheets/test');
+    out.replaceChildren(
+      h('p', { class: 'diag-ok', text: '✔ Google Sheets y Drive responden correctamente.' }),
+      h('p', { class: 'hint', text: `Hoja de cálculo: ${r.spreadsheet || '—'} · pestaña: ${r.sheet || '—'}` }),
+      h('p', { class: 'hint', text: `Carpeta de imágenes en Drive: ${r.folder || '—'}` }),
+      h('p', { class: 'hint', text: `Apps Script versión ${r.version}` })
+    );
+  } catch (err) {
+    out.replaceChildren(h('p', { class: 'diag-bad', text: `✘ ${err.message}` }));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Probar Google Sheets';
+  }
+}
+
 function bindMenu() {
   $('#diagBtn').addEventListener('click', runDiagnostics);
+  $('#sheetsTestBtn').addEventListener('click', runSheetsTest);
   $('#menuBtn').addEventListener('click', () => {
     renderServices();
     $('#prefCurrency').value = state.prefs.currency;
@@ -1567,13 +1980,14 @@ function bindMenu() {
   $('#wipeBtn').addEventListener('click', async () => {
     const ok = await confirmDialog(
       'Borrar datos locales',
-      'Se eliminarán el historial, el borrador y las preferencias guardadas en este dispositivo. Las filas ya enviadas a Google Sheets no se ven afectadas. ¿Continuar?',
+      'Se eliminarán el historial, el borrador, las imágenes y las preferencias guardadas en este dispositivo. Las filas ya enviadas a Google Sheets no se ven afectadas. ¿Continuar?',
       'Borrar todo',
       'Cancelar',
       true
     );
     if (!ok) return;
     for (const k of Object.values(KEYS)) storage.remove(k);
+    await clearAllImages();
     closeDialog($('#dlgMenu'));
     clearAudio();
     loadNote(emptyNote());
@@ -1727,6 +2141,7 @@ function init() {
   bindPlan();
   bindConsent();
   bindUpload();
+  bindImages();
   bindCaptureControls();
   bindDialogs();
   bindMenu();
@@ -1771,6 +2186,7 @@ function init() {
 
   loadConfig();
   loadCatalog();
+  setTimeout(gcImages, 2500);
   setTimeout(retryPendingSheets, 4000);
 }
 

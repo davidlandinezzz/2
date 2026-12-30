@@ -20,6 +20,7 @@ const llm = require('./lib/llm');
 const sheets = require('./lib/sheets');
 const { CDT_CATALOG } = require('./lib/cdt-catalog');
 const { normalizeNote, FASES } = require('./lib/normalize');
+const images = require('./lib/images');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
@@ -73,7 +74,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=(), payment=()');
+  res.setHeader('Permissions-Policy', 'microphone=(self), camera=(self), geolocation=(), payment=()');
   if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   next();
 });
@@ -225,6 +226,35 @@ app.post(
   }
 );
 
+/*
+ * Imágenes clínicas (multipart): solo en memoria, nunca en disco.
+ * Campo "payload" = JSON con los datos; campos "imagen" = archivos.
+ */
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: images.MAX_IMAGE_BYTES, files: images.MAX_IMAGES, fields: 2, fieldSize: 2 * 1024 * 1024 },
+});
+
+function multipartPayload(req, res, next) {
+  if (!req.is('multipart/form-data')) return next();
+  imageUpload.array('imagen', images.MAX_IMAGES)(req, res, (err) => {
+    if (err) {
+      images.releaseFiles(req);
+      if (err.code === 'LIMIT_FILE_SIZE') return sendError(res, 413, 'image_too_large', 'Una imagen supera 8 MB.');
+      if (err.code === 'LIMIT_FILE_COUNT') return sendError(res, 413, 'too_many_images', `Máximo ${images.MAX_IMAGES} imágenes por nota.`);
+      if (err.code === 'LIMIT_FIELD_VALUE') return sendError(res, 413, 'payload_too_large', 'La nota es demasiado larga.');
+      return sendError(res, 400, 'upload_failed', 'No se pudieron recibir las imágenes. Intenta de nuevo.');
+    }
+    try {
+      req.body = JSON.parse((req.body && req.body.payload) || '{}');
+    } catch {
+      images.releaseFiles(req);
+      return sendError(res, 400, 'bad_payload', 'Los datos enviados no son válidos.');
+    }
+    next();
+  });
+}
+
 let diagnosing = false;
 app.get('/api/diagnostico', requireAuth, async (req, res) => {
   if (diagnosing) return sendError(res, 429, 'busy', 'Ya hay una prueba en curso. Espera unos segundos.');
@@ -239,34 +269,77 @@ app.get('/api/diagnostico', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/synthesize', requireAuth, async (req, res) => {
+app.post('/api/synthesize', requireAuth, multipartPayload, async (req, res) => {
   const body = req.body || {};
   const transcript = typeof body.transcripcion === 'string' ? body.transcripcion.trim() : '';
-  if (!transcript) return sendError(res, 400, 'empty_transcript', 'La transcripción está vacía.');
-  if (transcript.length > 200000) return sendError(res, 413, 'transcript_too_long', 'La transcripción es demasiado larga (máx. 200 000 caracteres).');
-  const fechaConsulta = /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_consulta || '') ? body.fecha_consulta : todayLocalISO();
   try {
-    const raw = await llm.synthesize({ transcript, fechaConsulta });
-    const nota = normalizeNote(raw, { fechaConsulta, warn: true });
+    if (!transcript) return sendError(res, 400, 'empty_transcript', 'La transcripción está vacía.');
+    if (transcript.length > 200000) return sendError(res, 413, 'transcript_too_long', 'La transcripción es demasiado larga (máx. 200 000 caracteres).');
+    const fechaConsulta = /^\d{4}-\d{2}-\d{2}$/.test(body.fecha_consulta || '') ? body.fecha_consulta : todayLocalISO();
+    const files = images.validateImages(req.files);
+    const meta = Array.isArray(body.imagenes) ? body.imagenes : [];
+    const imgs = files.map((f, i) => {
+      const m = meta[i] && typeof meta[i] === 'object' ? meta[i] : {};
+      return {
+        n: i + 1,
+        tipo: String(m.tipo || 'Imagen').slice(0, 40),
+        pieza: String(m.pieza || '').slice(0, 20),
+        mime: f.mime,
+        data: f.buffer.toString('base64'),
+      };
+    });
+    const raw = await llm.synthesize({ transcript, fechaConsulta, images: imgs });
+    const nota = normalizeNote(raw, { fechaConsulta, warn: true, imageCount: imgs.length });
     res.json({ nota });
   } catch (err) {
-    log.warn('synthesize_failed', { code: err.code, status: err.status });
+    log.warn('synthesize_failed', { code: err.code, status: err.status, items: (req.files || []).length });
     sendError(res, err.status || 502, err.code || 'llm_error', err.message || 'No se pudo generar la nota.');
+  } finally {
+    images.releaseFiles(req);
   }
 });
 
-app.post('/api/sheets', requireAuth, async (req, res) => {
+app.post('/api/sheets', requireAuth, multipartPayload, async (req, res) => {
   const body = req.body || {};
-  if (!body.nota || typeof body.nota !== 'object') return sendError(res, 400, 'no_note', 'Falta la nota a enviar.');
-  if (!sheets.isConfigured()) {
-    return sendError(res, 503, 'sheets_not_configured', 'Google Sheets no está configurado en el servidor (GOOGLE_SCRIPT_URL y SHEETS_TOKEN). La nota quedó guardada en este dispositivo.');
-  }
-  const nota = normalizeNote(body.nota, { fechaConsulta: body.nota.fecha, warn: false });
   try {
-    const result = await sheets.appendNote(nota);
-    res.json({ ok: true, row: result.row, attempts: result.attempts });
+    if (!body.nota || typeof body.nota !== 'object') return sendError(res, 400, 'no_note', 'Falta la nota a enviar.');
+    if (!sheets.isConfigured()) {
+      return sendError(res, 503, 'sheets_not_configured', 'Google Sheets no está configurado en el servidor (GOOGLE_SCRIPT_URL y SHEETS_TOKEN). La nota quedó guardada en este dispositivo.');
+    }
+    const nota = normalizeNote(body.nota, { fechaConsulta: body.nota.fecha, warn: false });
+    nota.id = typeof body.nota.id === 'string' ? body.nota.id.slice(0, 64) : '';
+    // Archivos nuevos: su nombre es "<id>.jpg"; los ya subidos traen su URL de Drive.
+    const files = images.validateImages(req.files, { maxTotal: images.MAX_SHEETS_TOTAL_BYTES });
+    const byId = new Map(files.map((f) => [f.name.replace(/\.[a-z]+$/i, ''), f]));
+    const meta = (Array.isArray(body.imagenes) ? body.imagenes : []).slice(0, images.MAX_IMAGES);
+    const list = meta.map((m, i) => {
+      const id = String((m && m.id) || '').slice(0, 64);
+      const f = byId.get(id);
+      return {
+        id,
+        n: Number(m && m.n) || i + 1,
+        tipo: String((m && m.tipo) || 'Imagen').slice(0, 40),
+        pieza: String((m && m.pieza) || '').slice(0, 20),
+        url: typeof (m && m.url) === 'string' ? m.url : '',
+        buffer: f ? f.buffer : null,
+        mime: f ? f.mime : '',
+      };
+    });
+    const result = await sheets.appendNote(nota, list);
+    res.json({ ok: true, row: result.row, imagenes: result.imagenes });
   } catch (err) {
     sendError(res, err.status || 502, err.code || 'sheets_error', err.message || 'No se pudo enviar a Google Sheets.');
+  } finally {
+    images.releaseFiles(req);
+  }
+});
+
+app.get('/api/sheets/test', requireAuth, async (req, res) => {
+  try {
+    res.json(await sheets.ping());
+  } catch (err) {
+    log.warn('sheets_ping_failed', { code: err.code });
+    sendError(res, err.status || 502, err.code || 'sheets_error', err.message || 'No se pudo contactar a Google Sheets.');
   }
 });
 

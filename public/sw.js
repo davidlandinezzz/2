@@ -6,7 +6,7 @@
  * - Navegación: red primero (respeta la sesión y las redirecciones a /login),
  *   con la interfaz en caché como respaldo sin conexión.
  */
-const VERSION = 'dross-v1.2.0';
+const VERSION = 'dross-v1.3.0';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 const PUBLIC_ASSETS = [
@@ -23,7 +23,7 @@ const PUBLIC_ASSETS = [
 ];
 
 // Requieren sesión: se guardan solo si el servidor responde 200 sin redirección.
-const APP_ASSETS = ['/', '/js/app.js', '/js/util.js', '/js/dotmatrix.js', '/js/capture.js', '/pcm-worklet.js'];
+const APP_ASSETS = ['/', '/js/app.js', '/js/util.js', '/js/dotmatrix.js', '/js/capture.js', '/js/images.js', '/pcm-worklet.js'];
 
 function cacheable(res) {
   return res && res.ok && res.status === 200 && !res.redirected && res.type === 'basic';

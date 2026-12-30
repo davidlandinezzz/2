@@ -129,6 +129,29 @@ test('con sesión: config sin claves y errores claros por proveedor no configura
   assert.equal(bad.status, 415);
 });
 
+test('imágenes: multipart válido llega a la IA; archivo que no es imagen → 415; prueba de Sheets sin configurar → 503', async () => {
+  const cookie = await login();
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001', 'hex');
+
+  const ok = new FormData();
+  ok.append('payload', JSON.stringify({ transcripcion: 'Caries en la 30.', imagenes: [{ tipo: 'Rx periapical', pieza: '30' }] }));
+  ok.append('imagen', new Blob([png], { type: 'image/png' }), 'imagen-1.jpg');
+  const r1 = await fetch(`${BASE}/api/synthesize`, { method: 'POST', headers: { Cookie: cookie, Origin: BASE }, body: ok });
+  assert.equal(r1.status, 503);
+  assert.equal((await r1.json()).error, 'llm_not_configured');
+
+  const bad = new FormData();
+  bad.append('payload', JSON.stringify({ transcripcion: 'Caries en la 30.' }));
+  bad.append('imagen', new Blob([Buffer.from('esto no es una imagen')], { type: 'image/jpeg' }), 'x.jpg');
+  const r2 = await fetch(`${BASE}/api/synthesize`, { method: 'POST', headers: { Cookie: cookie, Origin: BASE }, body: bad });
+  assert.equal(r2.status, 415);
+  assert.equal((await r2.json()).error, 'bad_image');
+
+  const t = await fetch(`${BASE}/api/sheets/test`, { headers: { Cookie: cookie } });
+  assert.equal(t.status, 503);
+  assert.equal((await t.json()).error, 'sheets_not_configured');
+});
+
 function wsClose(headers) {
   return new Promise((resolve) => {
     const ws = new WebSocket(`ws://127.0.0.1:${PORT}/live?mode=pcm`, { headers });

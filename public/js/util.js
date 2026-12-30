@@ -223,11 +223,12 @@ export async function api(path, { method = 'GET', body, retries = 0, signal } = 
   for (;;) {
     let res;
     try {
+      const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
       res = await fetch(path, {
         method,
         credentials: 'same-origin',
-        headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        headers: body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {},
+        body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
         signal,
         cache: 'no-store',
       });

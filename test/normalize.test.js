@@ -111,7 +111,7 @@ test('parseCost y validaciones del Sistema Universal', () => {
   assert.equal(_test.toIsoDate('8 de enero de 2027'), '2027-01-08');
 });
 
-test('fila de Google Sheets: 11 columnas y formato del plan', () => {
+test('fila de Google Sheets: 13 columnas y formato del plan', () => {
   const row = buildRow(expected);
   assert.equal(row.length, HEADERS.length);
   assert.equal(row[0], '2026-11-26');
@@ -146,4 +146,70 @@ test('conversión FDI → Universal en toda la dentición', () => {
   for (const [fdi, uni] of Object.entries(pares)) assert.equal(fdiToUniversal(Number(fdi)), uni, `FDI ${fdi}`);
   assert.equal(fdiToUniversal(19), null);
   assert.equal(fdiToUniversal(56), null);
+});
+
+test('hallazgos de imagen: objetos y textos, pieza FDI → Universal, sin imágenes inexistentes', () => {
+  const adv = [];
+  const out = _test.normFindings(
+    [
+      { imagen: 1, pieza: '30', hallazgo: 'Radiolucidez oclusomesial próxima a la cámara pulpar.' },
+      'Imagen 2 · pieza 46: posible cálculo interproximal.',
+      { imagen: 9, hallazgo: 'No existe esta imagen' },
+      { imagen: 1, pieza: 'xx', hallazgo: 'Imagen poco nítida.' },
+      '',
+    ],
+    { imageCount: 2, addWarn: (m) => adv.push(m) }
+  );
+  assert.deepEqual(out, [
+    'Imagen 1 · pieza 30: Radiolucidez oclusomesial próxima a la cámara pulpar.',
+    'Imagen 2 · pieza 30: posible cálculo interproximal.',
+    'Imagen 1: Imagen poco nítida.',
+  ]);
+  assert.match(adv.join(), /46 \(FDI\) convertida a 30/);
+  assert.deepEqual(normalizeNote({ plan: [] }).hallazgos_imagen, []);
+});
+
+test('imágenes: el tipo real se detecta por sus bytes y se rechaza lo que no es imagen', () => {
+  const { sniff, validateImages } = require('../lib/images');
+  assert.equal(sniff(Buffer.from('ffd8ffe000104a464946000101', 'hex')), 'image/jpeg');
+  assert.equal(sniff(Buffer.from('89504e470d0a1a0a0000000d', 'hex')), 'image/png');
+  assert.equal(sniff(Buffer.from('RIFF0000WEBPVP8 ', 'ascii')), 'image/webp');
+  assert.throws(() => validateImages([{ buffer: Buffer.from('%PDF-1.7 hola mundo') }]), /no es JPG/);
+  assert.throws(() => validateImages(Array.from({ length: 11 }, () => ({ buffer: Buffer.alloc(20) }))), /Máximo 10/);
+});
+
+test('Sheets: sube las imágenes a Drive y pone los enlaces en la fila', async () => {
+  process.env.GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/prueba/exec';
+  process.env.SHEETS_TOKEN = 'token-de-prueba';
+  delete require.cache[require.resolve('../lib/config')];
+  delete require.cache[require.resolve('../lib/sheets')];
+  const sheets = require('../lib/sheets');
+  const sent = [];
+  const original = global.fetch;
+  global.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    sent.push(body);
+    const reply = body.action === 'image' ? { ok: true, url: `https://drive.google.com/file/d/${sent.length}/view` } : { ok: true, row: 7 };
+    return new Response(JSON.stringify(reply), { status: 200 });
+  };
+  try {
+    const nota = { ...expected, id: 'nota-123456789' };
+    const out = await sheets.appendNote(nota, [
+      { id: 'img1', n: 1, tipo: 'Rx periapical', pieza: '30', buffer: Buffer.from('ffd8ff', 'hex'), mime: 'image/jpeg' },
+      { id: 'img2', n: 2, tipo: 'Foto intraoral', pieza: '', url: 'https://drive.google.com/file/d/ya-subida/view' },
+      { id: 'img3', n: 3, tipo: 'Otra', pieza: '', url: 'https://sitio-malicioso.example/x' },
+    ]);
+    assert.equal(sent.filter((b) => b.action === 'image').length, 1);
+    assert.equal(sent[0].token, 'token-de-prueba');
+    assert.equal(sent[0].folder, '2026-11-26 · María Fernanda Rojas · nota-123');
+    const append = sent.find((b) => b.action === 'append');
+    assert.equal(append.row.length, 13);
+    assert.match(append.row[11], /Imagen 1 · Rx periapical · pieza 30: https:\/\/drive\.google\.com\/file\/d\/1\/view/);
+    assert.match(append.row[11], /ya-subida/);
+    assert.ok(!append.row[11].includes('malicioso'));
+    assert.equal(out.row, 7);
+    assert.deepEqual(out.imagenes.map((i) => i.id), ['img1', 'img2']);
+  } finally {
+    global.fetch = original;
+  }
 });

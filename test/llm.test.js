@@ -117,3 +117,26 @@ test('los errores del proveedor nunca muestran una clave', () => {
   const { detail } = llm._test.providerError({ error: { status: 'INVALID_ARGUMENT', message: 'bad key AIzaSyA1234567890abcdefXYZ' } });
   assert.ok(!detail.includes('AIzaSy'));
 });
+
+test('las imágenes viajan a Gemini como inlineData con su rótulo, después de la transcripción', async () => {
+  let body;
+  const original = global.fetch;
+  global.fetch = async (_url, opts) => {
+    body = JSON.parse(opts.body);
+    return ok();
+  };
+  try {
+    await llm.synthesize({
+      transcript: 'texto',
+      fechaConsulta: '2026-12-29',
+      images: [{ n: 1, tipo: 'Rx periapical', pieza: '30', mime: 'image/jpeg', data: 'QUJD' }],
+    });
+    const parts = body.contents[0].parts;
+    assert.match(parts[0].text, /IMÁGENES ADJUNTAS: 1/);
+    assert.equal(parts[1].text, 'IMAGEN 1 — Rx periapical · pieza indicada: 30');
+    assert.deepEqual(parts[2], { inlineData: { mimeType: 'image/jpeg', data: 'QUJD' } });
+    assert.match(body.systemInstruction.parts[0].text, /no agregues procedimientos al plan por lo que veas/);
+  } finally {
+    global.fetch = original;
+  }
+});
