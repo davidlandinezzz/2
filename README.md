@@ -339,7 +339,8 @@ Códigos de cierre del WebSocket: `4001` no autorizado · `4002` STT sin configu
 | Permiso de micrófono denegado en iPhone | Ajustes → Apps → Safari → Micrófono → Permitir (o "aA" → Ajustes del sitio web). Si usas la app instalada, ciérrala y ábrela de nuevo. |
 | Permiso denegado en Windows | Candado de la barra de direcciones → Micrófono → Permitir; y Configuración → Privacidad y seguridad → Micrófono. |
 | "Grabando (sin vivo)" | Falta `DEEPGRAM_API_KEY`, el proveedor es Google o la clave fue rechazada. El audio se conserva y se transcribe al detener si hay proveedor configurado. |
-| "El proveedor de IA está saturado o caído (503)" | Google o Anthropic no tienen capacidad en ese momento. La app ya reintentó y probó los modelos de respaldo; espera unos minutos y pulsa **Generar nota SOAP** de nuevo (la transcripción no se pierde). En Render → *Logs* verás `llm_call_failed` con el modelo y el código. |
+| Cualquier error al generar la nota | Menú (☰) → **Probar conexión con la IA**: envía una consulta ficticia, muestra la respuesta real del proveedor, los modelos que tu clave puede usar y la versión del servidor (`v1.2.0 · commit`). |
+| "El proveedor de IA está saturado o caído (503)" | Google o Anthropic no tienen capacidad en ese momento. La app ya reintentó, probó los modelos de respaldo y los que tu clave tiene disponibles; espera unos minutos y pulsa **Generar nota SOAP** de nuevo (la transcripción no se pierde). En Render → *Logs* verás `llm_call_failed` con el modelo y el código. |
 | "El proveedor de IA rechazó la clave" | `LLM_API_KEY` mal copiada (espacios, incompleta) o de otro proveedor. En Render → *Environment* pégala de nuevo y guarda. |
 | "Límite de uso del proveedor de IA alcanzado" | Plan gratuito de Gemini: límite por minuto o por día. Espera o activa la facturación en Google AI Studio. |
 | "No se detectó voz en el archivo" | El audio está en silencio, muy bajo o en otro idioma. |

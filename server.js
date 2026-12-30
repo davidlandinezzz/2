@@ -151,6 +151,7 @@ app.get('/api/config', requireAuth, (req, res) => {
   const p = stt.provider();
   res.json({
     version: config.version,
+    commit: config.commit,
     stt: { provider: p.name, configured: p.isConfigured(), live: p.supportsLive && p.isConfigured() },
     llm: { provider: config.llm.provider, model: config.llm.model, configured: llm.isConfigured() },
     sheets: { configured: sheets.isConfigured() },
@@ -223,6 +224,20 @@ app.post(
     }
   }
 );
+
+let diagnosing = false;
+app.get('/api/diagnostico', requireAuth, async (req, res) => {
+  if (diagnosing) return sendError(res, 429, 'busy', 'Ya hay una prueba en curso. Espera unos segundos.');
+  diagnosing = true;
+  try {
+    res.json({ version: config.version, commit: config.commit, llm: await llm.diagnose() });
+  } catch (err) {
+    log.warn('diagnose_failed', { code: err.code });
+    sendError(res, 500, 'diagnose_failed', 'No se pudo completar la prueba.');
+  } finally {
+    diagnosing = false;
+  }
+});
 
 app.post('/api/synthesize', requireAuth, async (req, res) => {
   const body = req.body || {};

@@ -2243,3 +2243,9 @@ body.has-actionbar .toasts {
     font-size: 13px;
   }
 }
+
+/* Prueba de conexión con la IA (menú de ajustes) */
+.diag-out{margin:.25rem 0 1rem;padding:.75rem .9rem;border-radius:14px;background:var(--surface-2, #171629);border:1px solid rgba(255,255,255,.08);display:grid;gap:.35rem;overflow-wrap:anywhere}
+.diag-out p{margin:0}
+.diag-ok{color:#b9f5c8;font-weight:600}
+.diag-bad{color:#ffb4a2;font-weight:600}

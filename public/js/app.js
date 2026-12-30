@@ -1503,10 +1503,37 @@ function renderServices() {
     item('Síntesis SOAP', c.llm.configured, `${c.llm.provider === 'claude' ? 'Claude' : 'Gemini'} · ${c.llm.model}`),
     item('Google Sheets', c.sheets.configured, 'Apps Script')
   );
-  $('#versionText').textContent = `DR.OSS SOAP notes v${c.version}`;
+  $('#versionText').textContent = `DR.OSS SOAP notes v${c.version}${c.commit ? ` · ${c.commit}` : ''}`;
+}
+
+async function runDiagnostics() {
+  const btn = $('#diagBtn');
+  const out = $('#diagOut');
+  btn.disabled = true;
+  btn.textContent = 'Probando… (hasta 1 min)';
+  out.hidden = false;
+  out.replaceChildren(h('p', { class: 'hint', text: 'Enviando una consulta ficticia a la IA…' }));
+  try {
+    const { llm, commit, version } = await api('/api/diagnostico');
+    const t = llm.test || {};
+    const lines = [
+      h('p', { class: t.ok ? 'diag-ok' : 'diag-bad', text: t.ok ? `✔ ${t.message}` : `✘ ${t.message}` }),
+      h('p', { class: 'hint', text: `Modelo configurado: ${llm.model}${t.model && t.model !== llm.model ? ` · respondió: ${t.model}` : ''}${t.ms ? ` · ${(t.ms / 1000).toFixed(1)} s` : ''}` }),
+    ];
+    if (llm.available) lines.push(h('p', { class: 'hint', text: `Modelos disponibles con tu clave: ${llm.available.length ? llm.available.join(', ') : 'ninguno'}` }));
+    if (llm.listError) lines.push(h('p', { class: 'hint', text: `No se pudo listar modelos: ${llm.listError}` }));
+    lines.push(h('p', { class: 'hint', text: `Servidor v${version}${commit ? ` · ${commit}` : ''}` }));
+    out.replaceChildren(...lines);
+  } catch (err) {
+    out.replaceChildren(h('p', { class: 'diag-bad', text: `✘ ${err.message}` }));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Probar conexión con la IA';
+  }
 }
 
 function bindMenu() {
+  $('#diagBtn').addEventListener('click', runDiagnostics);
   $('#menuBtn').addEventListener('click', () => {
     renderServices();
     $('#prefCurrency').value = state.prefs.currency;
